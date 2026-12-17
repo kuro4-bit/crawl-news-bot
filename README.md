@@ -1,40 +1,142 @@
 # crawl-news-bot
 
-Bot Telegram gom tin AI và nghiên cứu, gộp bài trùng và gửi bản tin lúc **08:00 giờ Việt Nam** (`Asia/Ho_Chi_Minh`). Mỗi ngày chọn tối đa **5 tin AI** và **3 paper**. Hai nút trong Telegram mở các bảng từ bản tin đã gửi.
+Bot Telegram gom tin AI và nghiên cứu, gộp bài trùng và gửi bản tin lúc **08:00 giờ Việt Nam** (`Asia/Ho_Chi_Minh`). Mỗi bản tin có tối đa **5 tin AI** và **3 paper**. Hai nút **Tin AI** và **Paper nổi bật** mở từng bảng từ bản tin đã gửi.
 
-## Xem trước
+## Cài đặt lần đầu
 
-Cần Node.js 24 trở lên. Chạy trong thư mục repo.
+Cần Node.js 24 trở lên và truy cập Internet. Chạy các lệnh sau trong PowerShell từ thư mục repo.
 
-```sh
+```powershell
+node --version
 npm ci
-node preview.js
-npm test
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
 ```
 
-Lệnh xem trước đọc dữ liệu thật, in ra terminal và không cần Telegram hay SQLite. Có thể dùng `node --env-file-if-exists=.env preview.js` để thử tóm tắt tiếng Việt. Nếu chưa cấu hình OpenAI hoặc API lỗi, bản tin dùng tiêu đề và trích đoạn gốc với nhãn tiếng Việt.
+| Biến trong `.env` | Điền giá trị gì |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | Token lấy từ [@BotFather](https://t.me/BotFather). |
+| `TELEGRAM_CHAT_ID` | ID dạng số của chat nhận tin. Với nhóm công khai hoặc kênh công khai, có thể dùng `@username`. |
+| `OPENAI_API_KEY` | Key API OpenAI hợp lệ để bot tóm tắt bằng tiếng Việt. Có thể để trống. |
+| `OPENAI_MODEL` | Mặc định `gpt-6.1-terra`. Chỉ đổi nếu key có quyền dùng model đã chọn. |
+| `NEWS_DB_PATH` | Vị trí SQLite, mặc định `data/news.sqlite` tính từ thư mục chạy bot. |
 
-## Chạy Telegram
+Giữ token và key trong `.env` trên máy chạy bot. Git đã bỏ qua `.env`, các file `.env.*` chứa cấu hình riêng và thư mục `data/` mặc định.
 
-1. Sao chép `.env.example` thành `.env`. Tạo bot với [BotFather](https://t.me/BotFather) và điền `TELEGRAM_BOT_TOKEN`.
-2. Điền `TELEGRAM_CHAT_ID` của chat nhận tin. Với chat riêng, nhắn `/start` cho bot. Với nhóm hoặc kênh, thêm bot và cấp quyền gửi bài. Giá trị nhận ID dạng số hoặc `@username` của nhóm công khai hoặc kênh. Có thể xác định ID từ trường `message.chat.id` trong [`getUpdates`](https://core.telegram.org/bots/api#getupdates) trước khi chạy bot.
-3. Chạy lệnh sau trên máy hoặc máy chủ luôn bật. Giữ `data/` trên ổ lưu trữ lâu dài nếu chạy trong container. Chạy một tiến trình nhận cập nhật cho mỗi token.
+### Lấy chat ID cho chat riêng
 
-```sh
-node --env-file=.env bot.js run
+1. Điền token vào `.env` và lưu. Tạm dừng `bot.js run` nếu đang chạy.
+2. Mở chat riêng với bot vừa tạo, bấm **Start** và gửi `/start`.
+3. Chạy đoạn PowerShell dưới đây. Kết quả chỉ in ID của chat riêng có tin nhắn `/start`. Điền ID đó vào `TELEGRAM_CHAT_ID`. [Telegram Bot API `getUpdates`](https://core.telegram.org/bots/api#getupdates)
+
+```powershell
+@'
+const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+if (!token) throw new Error('Chua dien TELEGRAM_BOT_TOKEN trong .env');
+const response = await fetch(`https://api.telegram.org/bot${token}/getUpdates`);
+const result = await response.json();
+if (!result.ok) throw new Error(`Telegram HTTP ${result.error_code ?? response.status}`);
+const ids = new Set(result.result.map(update => update.message)
+  .filter(message => message?.chat?.type === 'private' && !message.from?.is_bot && /^\/start(?:\s|$)/.test(message.text ?? ''))
+  .map(message => message.chat.id));
+if (!ids.size) console.log('Chua thay /start. Hay gui lai lenh trong chat rieng voi bot.');
+else console.log([...ids].join('\n'));
+'@ | node --env-file=.env --input-type=module -
 ```
 
-Bot kiểm tra lịch mỗi 5 giây và thử gửi bù trong khoảng **08:00 đến trước 10:00** giờ Việt Nam nếu khởi động muộn hoặc gặp lỗi có thể thử lại. Nếu Telegram đã nhận bản tin, chạy lại trong cùng ngày không gửi thêm. Khi mất kết nối lúc gửi và chưa có xác nhận, bot giữ trạng thái để kiểm tra chat trước khi thực hiện lần gửi khác.
+Với **nhóm hoặc kênh**, thêm bot và cấp quyền gửi tin. Khi gửi vào kênh, cấp quyền quản trị cho phép đăng bài. Dùng ID trong `message.chat.id` cho nhóm. Để lấy ID kênh riêng tư, gọi `getUpdates` với `allowed_updates` gồm `channel_post` trước khi đăng một tin kiểm tra, rồi đọc `channel_post.chat.id`.
 
-- `/start` hoặc `/digest` mở bản tin gần nhất.
-- `/news` và `/papers` mở từng bảng. Hai nút trên bản tin cũ mở đúng ngày ghi trên bản tin đó.
-- `node --env-file=.env bot.js send` gửi ngay bản tin hôm nay vào chat cấu hình. Lệnh này dùng chung lịch sử gửi với lịch tự động. Dùng chat thử riêng nếu cần kiểm tra vào cùng ngày.
+### Cài menu lệnh trong Telegram
 
-## Nguồn và cách chọn tin
+Gửi `/setcommands` cho [@BotFather](https://t.me/BotFather), chọn bot rồi dán danh sách sau.
 
-- RSS từ OpenAI, Google AI và Hugging Face Blog, tin thảo luận từ Hacker News và thông báo phát hành của Transformers, Ollama, vLLM.
-- Paper từ Hugging Face Daily Papers, gộp theo mã arXiv. Phần mô tả paper dựa trên abstract.
-- Bot gộp URL có mã theo dõi và tin cùng sự kiện khi tiêu đề đủ giống trong 48 giờ. Khi có bản gốc, link đó được ưu tiên. Tiêu đề khác nhiều vẫn có thể lọt qua bước lọc.
-- Tin dùng cửa sổ 48 giờ, paper dùng 5 ngày. Xếp hạng theo độ mới, nguồn và tương tác, rồi bỏ các mục đã gửi gần đây. Một nguồn lỗi vẫn dùng được các nguồn còn lại hoặc dữ liệu đã lưu.
+```text
+start - Mở bot và xem bản tin gần nhất
+digest - Xem bản tin sáng gần nhất
+news - Xem bảng Tin AI
+papers - Xem bảng Paper nổi bật
+```
 
-Danh sách nguồn nằm trong `sources.js`. `NEWS_DB_PATH` có thể đổi đường dẫn SQLite. Dữ liệu SQLite, thư mục `data/` và `.env` dùng cho máy chạy bot.
+## Chạy và kiểm soát bot
+
+| Bạn muốn | Lệnh chạy trong thư mục repo |
+| --- | --- |
+| Xem bản tin từ nguồn thật trong terminal | `node preview.js` |
+| Xem trước với cấu hình tóm tắt tiếng Việt | `node --env-file=.env preview.js` |
+| Gửi một bản tin ngay vào chat đã cấu hình | `node --env-file=.env bot.js send` |
+| Bật nhận lệnh, hai nút và lịch gửi sáng | `node --env-file=.env bot.js run` |
+| Chạy các bài kiểm thử | `npm test` |
+
+**Thứ tự thử lần đầu** là `preview.js`, `bot.js send`, rồi `bot.js run`. Khi thấy dòng `Bot đang chạy`, mở chat đã cấu hình và thử `/news` hoặc `/papers`. `/start` và `/digest` mở bản tin đã gửi gần nhất. Các nút trên một bản tin cũ mở bảng đã lưu cho đúng ngày ghi trên bản tin đó.
+
+- **Gửi và xem trước.** `preview.js` chỉ in ra terminal và có thể cho danh sách khác bản tin sáng vì lệnh này lấy dữ liệu mới mà không đọc lịch sử SQLite. `send` gửi thật theo giờ Việt Nam tại thời điểm chạy, rồi thoát. Lần gửi đó được tính là bản tin của ngày và lịch sáng dùng cùng lịch sử chống gửi lặp.
+- **Bật và dừng.** Giữ `bot.js run` hoạt động để nhận lệnh. Khi chạy trực tiếp trong terminal, nhấn **Ctrl+C** để dừng. Sau khi sửa `.env`, khởi động lại `run` để nạp cấu hình mới. Chỉ chạy một tiến trình `run` cho mỗi token.
+- **Lịch gửi.** Bot bắt đầu xử lý lúc **08:00**, kiểm tra lịch mỗi 5 giây và có thể gửi bù đến trước **10:00** nếu khởi động muộn hoặc gặp lỗi có thể thử lại. Máy chạy bot cần bật và có Internet. Sau 10:00, dùng `send` nếu muốn gửi bản tin ngày đó và chat chưa có lượt gửi thành công.
+- **Thử mà giữ nguyên lịch của chat chính.** Cấu hình một chat thử và file SQLite riêng trong `.env.test` rồi chạy `node --env-file=.env.test bot.js send`. Giữ `run` dùng `.env` nếu muốn chat chính tiếp tục nhận lệnh và lịch sáng.
+
+### Xem tiến trình và log trên Windows
+
+Nếu chạy trực tiếp, log xuất hiện trong terminal. Nếu chạy nền và chuyển log vào `data/`, lệnh dưới đây tìm tiến trình nhận lệnh và xem các file log gần nhất.
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+  Where-Object { $_.CommandLine -match '\bbot\.js["'']?\s+run\b' } |
+  Select-Object ProcessId, CommandLine
+
+Get-ChildItem data -Filter 'bot-*.log' |
+  Sort-Object LastWriteTime -Descending |
+  Select-Object -First 2 |
+  ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 30 }
+```
+
+Để dừng bot chạy nền, kiểm tra dòng lệnh của đúng tiến trình trong kết quả trên rồi chạy `Stop-Process -Id <ProcessId>`, thay `<ProcessId>` bằng số vừa kiểm tra. Sau đó có thể bật lại bằng `node --env-file=.env bot.js run` trong terminal.
+
+### Kiểm tra trạng thái gửi hôm nay
+
+Đoạn PowerShell sau chỉ đọc SQLite và in trạng thái cùng ID tin nhắn Telegram. Nếu đã thay `NEWS_DB_PATH`, lệnh sử dụng đường dẫn trong `.env`.
+
+```powershell
+@'
+import { existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { vietnamDay } from './digest.js';
+
+const day = vietnamDay();
+const path = process.env.NEWS_DB_PATH || 'data/news.sqlite';
+const chat = process.env.TELEGRAM_CHAT_ID?.trim();
+const db = existsSync(path) ? new DatabaseSync(path, { readOnly: true }) : null;
+try {
+  const row = chat && db?.prepare('SELECT status, message_id FROM deliveries WHERE chat = ? AND day = ?').get(chat, day);
+  console.log({ day, status: row?.status ?? 'no_record', message_id: row?.message_id ?? null });
+} finally {
+  db?.close();
+}
+'@ | node --env-file=.env --input-type=module -
+```
+
+| Trạng thái | Cách xử lý |
+| --- | --- |
+| `no_record` | Chưa có bản ghi gửi hôm nay cho chat này. Kiểm tra lịch hoặc dùng `send`. |
+| `sent` | Telegram đã xác nhận nhận bản tin. Dùng `message_id` để đối chiếu và `/digest` để mở lại bản tin. |
+| `retry` | Telegram đã từ chối. Xem log, sửa nguyên nhân rồi dùng `send` để thử lại. |
+| `sending` hoặc `uncertain` | Đang gửi hoặc chưa xác định Telegram đã nhận hay chưa. Kiểm tra tiến trình và chat trước khi xử lý để tránh đăng trùng. Bot giữ nguyên bản ghi này khi chạy lại. |
+
+## Xử lý lỗi thường gặp
+
+| Triệu chứng | Kiểm tra |
+| --- | --- |
+| Có menu nhưng `/news`, `/papers` hoặc nút bấm im lặng | Kiểm tra `bot.js run` đang chạy, lệnh được gửi trong đúng chat nhận tin và đã có một bản tin được gửi. |
+| Telegram `401` | Kiểm tra token của đúng bot trong `.env`. Nếu đã đổi token ở BotFather, cập nhật file rồi khởi động lại. |
+| Telegram `400` hoặc `403` khi gửi | Kiểm tra chat ID. Với chat riêng, dùng ID tài khoản đã nhắn `/start`, tránh dùng ID của bot. Với nhóm hoặc kênh, kiểm tra bot còn ở trong chat và có quyền gửi bài. |
+| Telegram `409` khi nhận lệnh | Kiểm tra tiến trình `run` trùng, lệnh `getUpdates` đang chạy hoặc webhook cũ. Dừng tiến trình thừa và chỉ giữ một chế độ nhận cập nhật. |
+| OpenAI `401 invalid_api_key` | Nhập key OpenAI hợp lệ vào `.env`, chạy xem trước để kiểm tra rồi khởi động lại bot. Trong lúc lỗi, bản tin dùng tiêu đề và trích đoạn gốc. |
+| OpenAI `model_not_found` | Kiểm tra `OPENAI_MODEL` và quyền truy cập model của key. Thử lại bằng `preview.js` trước khi gửi thật. |
+| Tin hoặc paper ít hơn bình thường | Xem log lỗi nguồn. Bot có thể dùng các nguồn còn tải được và dữ liệu đã lưu, đồng thời bỏ qua mục đã gửi gần đây. |
+
+## Dữ liệu và nơi chỉnh hành vi
+
+- [sources.js](sources.js) chứa danh sách RSS của OpenAI, Google AI, Hugging Face Blog, cùng Hacker News, GitHub Releases và Hugging Face Daily Papers.
+- [digest.js](digest.js) lọc và xếp hạng mục, rồi chọn tối đa 5 tin và 3 paper. Tin dùng cửa sổ 48 giờ, paper dùng 5 ngày. Bot gộp URL có mã theo dõi, paper theo mã arXiv và tin cùng sự kiện khi tiêu đề đủ giống. Hai bài viết rất khác tiêu đề vẫn có thể lọt qua bộ lọc.
+- [bot.js](bot.js) chứa khung giờ gửi và lịch kiểm tra. Khung giờ hiện được đặt trong mã.
+- [summarize.js](summarize.js) chứa phần tóm tắt tiếng Việt. Paper được tóm tắt dựa trên abstract. Khi thiếu key hoặc API lỗi, bot dùng nội dung nguồn.
+- SQLite lưu các mục đã gom, bản tin theo ngày và lịch sử gửi. Giữ `data/` hoặc vị trí `NEWS_DB_PATH` trên ổ đĩa lâu dài để hai bảng và cơ chế chống gửi lặp vẫn hoạt động sau khi khởi động lại.

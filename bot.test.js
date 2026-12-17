@@ -7,6 +7,7 @@ import { deliver, withinMorningWindow } from './bot.js';
 import { makeDigest, normalize, render, vietnamDay } from './digest.js';
 import { collect, parseFeed } from './sources.js';
 import { Store } from './store.js';
+import { addSummaries } from './summarize.js';
 import { respond, TelegramError } from './telegram.js';
 
 const morning = new Date('2026-12-17T01:00:00Z');
@@ -101,4 +102,37 @@ test('Thử lại khi bị từ chối rõ ràng, tránh gửi lại khi kết q
   } finally {
     store.close();
   }
+});
+
+test('Các lệnh trong menu trả đúng bảng của chat cấu hình', async () => {
+  const digest = { day: '2026-12-17', news: [], paper: [] };
+  const replies = [];
+  const context = { target: '123', store: { sent: () => digest },
+    telegram: { sendDigest: async (chat, snapshot, kind) => replies.push({ chat, snapshot, kind }) } };
+  for (const text of ['/start', '/digest', '/news', '/papers@crawnewsbot']) {
+    await respond(context, { message: { text, chat: { id: 123 } } });
+  }
+  await respond(context, { message: { text: '/digest', chat: { id: 456 } } });
+  assert.deepEqual(replies, [undefined, undefined, 'news', 'paper'].map(kind => ({ chat: 123, snapshot: digest, kind })));
+});
+
+test('Dùng model mới và ghi lỗi API mà không lộ key', async t => {
+  const digest = { news: [article()], paper: [] };
+  const calls = [];
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    calls.push(JSON.parse(options.body));
+    if (calls.length === 1) return Response.json({ error: { code: 'invalid_api_key', message: 'fake-key' } }, { status: 401 });
+    return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text: JSON.stringify({ items: [
+      { title: 'Tiêu đề', summary: 'Một model lập trình.', reason: 'Có bản công bố.' },
+    ] }) }] }] });
+  });
+  const log = t.mock.method(console, 'error', () => {});
+  await addSummaries(digest, { OPENAI_API_KEY: 'fake-key' });
+  assert.match(log.mock.calls[0].arguments[0], /HTTP 401 invalid_api_key/);
+  assert.doesNotMatch(log.mock.calls[0].arguments[0], /fake-key/);
+  assert.equal(digest.news[0].summary, undefined);
+  await addSummaries(digest, { OPENAI_API_KEY: 'fake-key' });
+  assert.equal(digest.news[0].summary, 'Một model lập trình.');
+  assert.equal(calls[0].model, 'gpt-6.1-terra');
+  assert.equal(fetch.mock.callCount(), 2);
 });
