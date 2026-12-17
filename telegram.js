@@ -1,6 +1,9 @@
 import { boardNames, render } from './digest.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const delayedReply = 'Bot vừa nhận được tin nhắn đã chờ hơn một phút.';
+const unavailable = 'Bot đang gặp lỗi khi mở bản tin. Bạn thử lại sau ít phút nhé.';
+
 export class TelegramError extends Error {
   constructor(code, retryAfter) {
     super(`Telegram API HTTP ${code}`);
@@ -24,9 +27,9 @@ export class Telegram {
     return result.result;
   }
 
-  sendDigest(chat, digest, kind) {
+  sendDigest(chat, digest, kind, notice) {
     return this.call('sendMessage', {
-      chat_id: chat, text: render(digest, kind, true), parse_mode: 'HTML',
+      chat_id: chat, text: [notice, render(digest, kind, true)].filter(Boolean).join('\n\n'), parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
       reply_markup: { inline_keyboard: [Object.entries(boardNames).map(([key, text]) => ({
         text, callback_data: `${key}:${digest.day}`,
@@ -47,19 +50,47 @@ export async function respond({ telegram, store, target }, update) {
     return;
   }
   const chat = message.chat.id;
+  let kind;
+  let day;
+  let notice;
   if (callback) {
     const match = /^(news|paper):(\d{4}-\d{2}-\d{2})$/.exec(callback.data ?? '');
-    const snapshot = match && store.sent(target, match[2]);
-    await telegram.call('answerCallbackQuery', { callback_query_id: callback.id,
-      ...(snapshot ? {} : { text: 'Bản tin này hiện không khả dụng.' }) });
-    if (snapshot) await telegram.sendDigest(chat, snapshot, match[1]);
-    return;
+    if (!match) {
+      await telegram.call('answerCallbackQuery', { callback_query_id: callback.id, text: 'Nút này hiện không khả dụng.' });
+      return;
+    }
+    [, kind, day] = match;
+  } else {
+    const text = message.text?.trim();
+    if (!text || message.from?.is_bot) return;
+    if (Number.isInteger(message.date) && Date.now() - message.date * 1000 > 60_000) notice = delayedReply;
+    const command = text.match(/^\/(start|news|papers|digest)(?:@\w+)?(?:\s|$)/)?.[1];
+    if (!command) {
+      if (message.chat.type === 'private') {
+        const help = 'Bot chưa hiểu tin nhắn này. Dùng /digest để xem bản tin, /news để xem tin AI hoặc /papers để xem nghiên cứu.';
+        await telegram.call('sendMessage', { chat_id: chat, text: [notice, help].filter(Boolean).join('\n\n') });
+      }
+      return;
+    }
+    kind = { news: 'news', papers: 'paper' }[command];
   }
-  const command = message.text?.trim().match(/^\/(start|news|papers|digest)(?:@\w+)?(?:\s|$)/)?.[1];
-  if (!command) return;
-  const snapshot = store.sent(target);
-  if (snapshot) await telegram.sendDigest(chat, snapshot, { news: 'news', papers: 'paper' }[command]);
-  else await telegram.call('sendMessage', { chat_id: chat, text: 'Chưa có bản tin đã gửi. Lịch gửi lúc 08:00 giờ Việt Nam.' });
+
+  let snapshot;
+  let errorText;
+  try {
+    snapshot = store.sent(target, day);
+  } catch (error) {
+    console.error(`Không đọc được bản tin: ${error.message}`);
+    errorText = unavailable;
+  }
+  if (callback) {
+    await telegram.call('answerCallbackQuery', { callback_query_id: callback.id,
+      ...(snapshot ? {} : { text: errorText ?? 'Bản tin này hiện không khả dụng.' }) });
+  } else if (!snapshot) {
+    const text = errorText ?? 'Chưa có bản tin đã gửi. Lịch gửi lúc 08:00 giờ Việt Nam.';
+    await telegram.call('sendMessage', { chat_id: chat, text: [notice, text].filter(Boolean).join('\n\n') });
+  }
+  if (snapshot) await telegram.sendDigest(chat, snapshot, kind, notice);
 }
 
 export async function poll({ telegram, store, target }) {

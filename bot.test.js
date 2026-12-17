@@ -116,6 +116,34 @@ test('Các lệnh trong menu trả đúng bảng của chat cấu hình', async 
   assert.deepEqual(replies, [undefined, undefined, 'news', 'paper'].map(kind => ({ chat: 123, snapshot: digest, kind })));
 });
 
+test('Báo phản hồi muộn khi nhận lại lệnh, rồi vẫn mở đúng bảng', async () => {
+  const digest = { day: '2026-12-17', news: [], paper: [] };
+  const replies = [];
+  await respond({ target: '123', store: { sent: () => digest },
+    telegram: { sendDigest: async (...args) => replies.push(args) } },
+  { message: { text: '/news', date: Math.floor(Date.now() / 1000) - 120, chat: { id: 123, type: 'private' } } });
+  assert.equal(replies.length, 1);
+  assert.deepEqual(replies[0].slice(0, 3), [123, digest, 'news']);
+  assert.match(replies[0][3], /đã chờ hơn một phút/);
+});
+
+test('Hướng dẫn khi gặp tin nhắn lạ và báo lỗi khi không đọc được bản tin', async t => {
+  const replies = [];
+  const chat = { id: 123, type: 'private' };
+  const context = { target: '123', store: { sent: () => { throw new Error('Lỗi SQLite'); } },
+    telegram: { call: async (method, payload) => replies.push({ method, ...payload }) } };
+  const log = t.mock.method(console, 'error', () => {});
+  await respond(context, { message: { text: 'Có tin mới không?', chat } });
+  await respond(context, { message: { text: '/news', chat } });
+  await respond(context, { callback_query: { id: '1', message: { chat }, data: 'paper:2026-12-17' } });
+  await respond(context, { message: { text: 'Có tin mới không?', chat: { ...chat, type: 'group' } } });
+  assert.deepEqual(replies.map(reply => reply.method), ['sendMessage', 'sendMessage', 'answerCallbackQuery']);
+  assert.match(replies[0].text, /Dùng \/digest/);
+  assert.match(replies[1].text, /gặp lỗi khi mở bản tin/);
+  assert.equal(replies[2].text, replies[1].text);
+  assert.equal(log.mock.callCount(), 2);
+});
+
 test('Dùng model mới và ghi lỗi API mà không lộ key', async t => {
   const digest = { news: [article()], paper: [] };
   const calls = [];

@@ -71,6 +71,7 @@ papers - Xem bảng Paper nổi bật
 
 - **Gửi và xem trước.** `preview.js` chỉ in ra terminal và có thể cho danh sách khác bản tin sáng vì lệnh này lấy dữ liệu mới mà không đọc lịch sử SQLite. `send` gửi thật theo giờ Việt Nam tại thời điểm chạy, rồi thoát. Lần gửi đó được tính là bản tin của ngày và lịch sáng dùng cùng lịch sử chống gửi lặp.
 - **Bật và dừng.** Giữ `bot.js run` hoạt động để nhận lệnh. Khi chạy trực tiếp trong terminal, nhấn **Ctrl+C** để dừng. Sau khi sửa `.env`, khởi động lại `run` để nạp cấu hình mới. Chỉ chạy một tiến trình `run` cho mỗi token.
+- **Khi bot bị gián đoạn.** Bot chỉ có thể trả lời khi kết nối với Telegram. Telegram giữ cập nhật chưa nhận tối đa 24 giờ. Khi bot nhận lại tin nhắn đã chờ hơn một phút, bot báo phản hồi muộn và xử lý lệnh. Tin nhắn riêng ngoài danh sách lệnh nhận hướng dẫn. Nếu bot đang chạy nhưng gặp lỗi đọc bản tin, bot báo để bạn thử lại sau. [Telegram Bot API](https://core.telegram.org/bots/api#getting-updates)
 - **Lịch gửi.** Bot bắt đầu xử lý lúc **08:00**, kiểm tra lịch mỗi 5 giây và có thể gửi bù đến trước **10:00** nếu khởi động muộn hoặc gặp lỗi có thể thử lại. Máy chạy bot cần bật và có Internet. Sau 10:00, dùng `send` nếu muốn gửi bản tin ngày đó và chat chưa có lượt gửi thành công.
 - **Thử mà giữ nguyên lịch của chat chính.** Cấu hình một chat thử và file SQLite riêng trong `.env.test` rồi chạy `node --env-file=.env.test bot.js send`. Giữ `run` dùng `.env` nếu muốn chat chính tiếp tục nhận lệnh và lịch sáng.
 
