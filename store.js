@@ -1,0 +1,76 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export class Store {
+  constructor(path) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS items (
+        source TEXT, url TEXT, published INTEGER, payload TEXT, PRIMARY KEY (source, url)
+      );
+      CREATE TABLE IF NOT EXISTS deliveries (
+        chat TEXT, day TEXT, status TEXT, payload TEXT, message_id INTEGER,
+        PRIMARY KEY (chat, day)
+      );
+    `);
+  }
+
+  saveItems(items, cutoff) {
+    const write = this.db.prepare(`INSERT INTO items VALUES (?, ?, ?, ?)
+      ON CONFLICT(source, url) DO UPDATE SET published = excluded.published, payload = excluded.payload`);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of items) {
+        if (item.published >= cutoff) write.run(item.source, item.url, item.published, JSON.stringify(item));
+      }
+      this.db.prepare('DELETE FROM items WHERE published < ?').run(cutoff);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  itemsSince(cutoff) {
+    return this.db.prepare('SELECT payload FROM items WHERE published >= ?').all(cutoff)
+      .map(row => JSON.parse(row.payload));
+  }
+
+  delivery(chat, day) {
+    const row = this.db.prepare('SELECT status, payload FROM deliveries WHERE chat = ? AND day = ?').get(chat, day);
+    return row && { status: row.status, digest: JSON.parse(row.payload) };
+  }
+
+  reserve(chat, digest) {
+    return this.db.prepare(`INSERT INTO deliveries (chat, day, status, payload) VALUES (?, ?, 'sending', ?)
+      ON CONFLICT(chat, day) DO UPDATE SET status = 'sending' WHERE deliveries.status = 'retry'`)
+      .run(chat, digest.day, JSON.stringify(digest)).changes === 1;
+  }
+
+  finish(chat, day, status, messageId = null) {
+    this.db.prepare(`UPDATE deliveries SET status = ?, message_id = ?
+      WHERE chat = ? AND day = ? AND status = 'sending'`).run(status, messageId, chat, day);
+  }
+
+  sent(chat, day) {
+    const row = day ? this.db.prepare(`SELECT payload FROM deliveries WHERE chat = ? AND day = ? AND status = 'sent'`).get(chat, day)
+      : this.db.prepare(`SELECT payload FROM deliveries WHERE chat = ? AND status = 'sent' ORDER BY day DESC LIMIT 1`).get(chat);
+    return row && JSON.parse(row.payload);
+  }
+
+  recentlySentItems(chat, cutoffDay) {
+    return this.db.prepare(`SELECT payload FROM deliveries WHERE chat = ? AND day >= ? AND status IN ('sent', 'sending', 'uncertain')`)
+      .all(chat, cutoffDay).flatMap(row => {
+        const digest = JSON.parse(row.payload);
+        return [...digest.news, ...digest.paper];
+      });
+  }
+
+  close() {
+    this.db.close();
+  }
+}
