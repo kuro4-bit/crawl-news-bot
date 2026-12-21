@@ -58,6 +58,7 @@ Gửi `/setcommands` cho [@BotFather](https://t.me/BotFather), chọn bot rồi 
 start - Mở bot và xem bản tin gần nhất
 digest - Xem bản tin sáng gần nhất
 news - Xem bảng Tin AI
+latest - Xem tin AI mới trong ngày và giờ cập nhật
 papers - Xem bảng Paper nổi bật
 ```
 
@@ -68,11 +69,12 @@ papers - Xem bảng Paper nổi bật
 | Xem bản tin từ nguồn thật trong terminal | `node preview.js` |
 | Xem trước với cấu hình tóm tắt tiếng Việt | `node --env-file=.env preview.js` |
 | Gửi một bản tin ngay vào chat đã cấu hình | `node --env-file=.env bot.js send` |
-| Bật nhận lệnh, hai nút và lịch gửi sáng | `node --env-file=.env bot.js run` |
+| Bật quét tin, nhận lệnh và gửi bản tin sáng | `node --env-file=.env bot.js run` |
 | Chạy các bài kiểm thử | `npm test` |
 
 **Thứ tự thử lần đầu** là `preview.js`, `bot.js send`, rồi `bot.js run`. Khi thấy dòng `Bot đang chạy`, mở chat đã cấu hình và thử `/news` hoặc `/papers`. `/start` và `/digest` mở bản tin đã gửi gần nhất. Các nút trên một bản tin cũ mở bảng đã lưu cho đúng ngày ghi trên bản tin đó.
 
+- **Tin mới trong ngày.** `run` quét nguồn khi khởi động và vào phút **00** và **30** mỗi giờ. Sau dòng `Quét nguồn xong`, gửi `/latest` trong chat đã cấu hình để xem tối đa 5 tin AI đăng hôm nay, mới nhất trước, cùng giờ quét thành công gần nhất. Khi quét lỗi, bot giữ dữ liệu và giờ quét thành công trước đó. Lượt quét chỉ lưu tin vào SQLite. `/news` mở bảng Tin AI của bản tin sáng đã gửi.
 - **Gửi và xem trước.** `preview.js` chỉ in ra terminal và có thể cho danh sách khác bản tin sáng vì lệnh này lấy dữ liệu mới mà không đọc lịch sử SQLite. `send` gửi thật theo giờ Việt Nam tại thời điểm chạy, rồi thoát. Lần gửi đó được tính là bản tin của ngày và lịch sáng dùng cùng lịch sử chống gửi lặp.
 - **Bật và dừng.** Giữ `bot.js run` hoạt động để nhận lệnh. Khi chạy trực tiếp trong terminal, nhấn **Ctrl+C** để dừng. Sau khi sửa `.env`, khởi động lại `run` để nạp cấu hình mới. Chỉ chạy một tiến trình `run` cho mỗi token.
 - **Khi bot bị gián đoạn.** Bot chỉ có thể trả lời khi kết nối với Telegram. Telegram giữ cập nhật chưa nhận tối đa 24 giờ. Khi bot nhận lại tin nhắn đã chờ hơn một phút, bot báo phản hồi muộn và xử lý lệnh. Tin nhắn riêng ngoài danh sách lệnh nhận hướng dẫn. Nếu bot đang chạy nhưng gặp lỗi đọc bản tin, bot báo để bạn thử lại sau. [Telegram Bot API](https://core.telegram.org/bots/api#getting-updates)
@@ -137,6 +139,7 @@ try {
 | Gemini `400 INVALID_ARGUMENT`, `401` hoặc `403` | Kiểm tra `GEMINI_API_KEY` và quyền gọi Gemini API. Với lỗi `400`, kiểm tra model có hỗ trợ đầu ra JSON có cấu trúc. Trong lúc lỗi, bản tin dùng tiêu đề và trích đoạn gốc. |
 | Gemini `404 NOT_FOUND` | Kiểm tra `GEMINI_MODEL` và quyền truy cập model. Thử lại bằng `preview.js` trước khi gửi thật. |
 | Gemini `429 RESOURCE_EXHAUSTED` | Kiểm tra hạn mức của dự án trên Google AI Studio. Trong lúc lỗi, bản tin dùng nội dung nguồn. |
+| Gemini `503 UNAVAILABLE` | Bot chờ rồi thử lại tối đa hai lần trong giới hạn 60 giây. Nếu Gemini vẫn chưa phục vụ được, bot dùng tiêu đề và trích đoạn gốc. |
 | Tin hoặc paper ít hơn bình thường | Xem log lỗi nguồn. Bot có thể dùng các nguồn còn tải được và dữ liệu đã lưu, đồng thời bỏ qua mục đã gửi gần đây. |
 
 ## Dữ liệu và nơi chỉnh hành vi
