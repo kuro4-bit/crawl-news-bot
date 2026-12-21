@@ -139,6 +139,7 @@ try {
 | Gemini `400 INVALID_ARGUMENT`, `401` hoặc `403` | Kiểm tra `GEMINI_API_KEY` và quyền gọi Gemini API. Với lỗi `400`, kiểm tra model có hỗ trợ đầu ra JSON có cấu trúc. Trong lúc lỗi, bản tin dùng tiêu đề và trích đoạn gốc. |
 | Gemini `404 NOT_FOUND` | Kiểm tra `GEMINI_MODEL` và quyền truy cập model. Thử lại bằng `preview.js` trước khi gửi thật. |
 | Gemini `429 RESOURCE_EXHAUSTED` | Kiểm tra hạn mức của dự án trên Google AI Studio. Trong lúc lỗi, bản tin dùng nội dung nguồn. |
+| Gemini `503 UNAVAILABLE` | Bot chờ rồi thử lại tối đa hai lần trong giới hạn 60 giây. Nếu Gemini vẫn chưa phục vụ được, bot dùng tiêu đề và trích đoạn gốc. |
 | Tin hoặc paper ít hơn bình thường | Xem log lỗi nguồn. Bot có thể dùng các nguồn còn tải được và dữ liệu đã lưu, đồng thời bỏ qua mục đã gửi gần đây. |
 
 ## Dữ liệu và nơi chỉnh hành vi

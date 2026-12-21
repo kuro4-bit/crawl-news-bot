@@ -394,3 +394,54 @@ test('Dùng nội dung nguồn khi Gemini trả phản hồi bị chặn hoặc 
     assert.match(log.mock.calls.at(-1).arguments[0], new RegExp(reason));
   }
 });
+
+test('Thử lại khi Gemini trả 503 và tôn trọng thời gian Retry-After', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const digest = { news: [article()], paper: [] };
+  const signals = [];
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    signals.push(signal);
+    if (signals.length === 1) {
+      return Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503, headers: { 'Retry-After': '4' } });
+    }
+    const items = [{ title: 'Model lập trình mới', summary: 'Model chạy cục bộ với 8 GB RAM.', reason: '' }];
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ items }) }] } }] });
+  });
+  const log = t.mock.method(console, 'error', () => {});
+  const result = addSummaries(digest, { GEMINI_API_KEY: 'fake-key' });
+  await nextTurn();
+  t.mock.timers.tick(3_999);
+  assert.equal(fetch.mock.callCount(), 1);
+  t.mock.timers.tick(1);
+  await result;
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(signals[0], signals[1]);
+  assert.equal(digest.news[0].summary, 'Model chạy cục bộ với 8 GB RAM.');
+  assert.equal(log.mock.callCount(), 0);
+});
+
+test('Dùng trích đoạn gốc sau hai lần thử lại nếu Gemini vẫn trả 503', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const digest = { news: [article()], paper: [] };
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503 }));
+  const log = t.mock.method(console, 'error', () => {});
+  const result = addSummaries(digest, { GEMINI_API_KEY: 'fake-key' });
+  await nextTurn();
+  t.mock.timers.tick(2_500);
+  await nextTurn();
+  t.mock.timers.tick(2_500);
+  assert.deepEqual(await result, { news: [article()], paper: [] });
+  assert.equal(fetch.mock.callCount(), 3);
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(log.mock.calls[0].arguments[0], /Gemini API HTTP 503 UNAVAILABLE/);
+});
+
+test('Dùng nội dung nguồn khi Retry-After vượt thời gian còn lại', async t => {
+  const digest = { news: [article()], paper: [] };
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503, headers: { 'Retry-After': '120' } }));
+  t.mock.method(console, 'error', () => {});
+  assert.deepEqual(await addSummaries(digest, { GEMINI_API_KEY: 'fake-key' }), { news: [article()], paper: [] });
+  assert.equal(fetch.mock.callCount(), 1);
+});
