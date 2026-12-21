@@ -43,7 +43,8 @@ async function generateContent(url, options) {
     const response = await fetch(url, { ...options, signal });
     const result = await response.json().catch(() => null);
     if (response.ok) return result;
-    const error = new Error(`Gemini API HTTP ${response.status}${apiCode(result?.error?.status)}`);
+    const detail = typeof result?.error?.message === 'string' ? ` · ${result.error.message}` : '';
+    const error = new Error(`Gemini API HTTP ${response.status}${apiCode(result?.error?.status)}${detail}`);
     const backoff = retryDelaysMs[attempt];
     if (response.status !== 503 || backoff === undefined) throw error;
     const delay = Math.max(backoff + Math.floor(Math.random() * 250), retryAfterMs(response.headers.get('Retry-After')));
@@ -98,7 +99,7 @@ export async function addSummaries(digest, env = process.env) {
       item.reason = plainText(reason);
     });
   } catch (error) {
-    const message = String(error.message).replaceAll(key, '[redacted]');
+    const message = String(error.message).replaceAll(key, '[redacted]').replace(/\p{Cc}+/gu, ' ').trim().slice(0, 480);
     console.error(`Không tạo được tóm tắt tiếng Việt (${message}). Bản tin sẽ dùng nội dung nguồn.`);
   }
   return digest;

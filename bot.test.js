@@ -7,7 +7,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { excerptFromHtml, fetchArticleExcerpt } from './article.js';
 import { createLatestReader, createSourceScanner, deliver, withinMorningWindow } from './bot.js';
 import { makeDigest, normalize, render, vietnamDay } from './digest.js';
-import { collect, parseFeed } from './sources.js';
+import { collect, fetchJson, parseFeed } from './sources.js';
 import { Store } from './store.js';
 import { addSummaries } from './summarize.js';
 import { poll, respond, Telegram, TelegramError } from './telegram.js';
@@ -40,6 +40,14 @@ test('Dùng được dữ liệu paper khi các nguồn khác lỗi', async () =
   assert.equal(items[0].url, 'https://arxiv.org/abs/2612.12345');
   assert.ok(warnings.length > 0);
   await assert.rejects(collect({ get: failing, getText: failing, warn: () => {} }), /Không tải được nguồn nào/);
+});
+
+test('Ghi lý do và giới hạn khi GitHub Releases trả 403', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ message: 'API rate limit exceeded.' }, {
+    status: 403, headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1797510000' },
+  }));
+  await assert.rejects(fetchJson('https://api.github.com/repos/ollama/ollama/releases'),
+    /HTTP 403 · API rate limit exceeded\. · x-ratelimit-remaining=0 · x-ratelimit-reset=1797510000/);
 });
 
 test('Đọc mô tả và đoạn mở đầu bài gốc, bỏ qua điều hướng và nội dung ẩn', async () => {
@@ -317,6 +325,21 @@ test('Tiếp tục nhận lệnh và trả nút bấm khi /latest chờ tóm t�
   assert.equal(summaries, 1);
 });
 
+test('Lỗi kết nối Telegram hiện mã mạng và giữ kín token', async t => {
+  const token = 'fake-telegram-token';
+  const telegram = new Telegram(token);
+  t.mock.method(globalThis, 'fetch', async () => {
+    const first = Object.assign(new Error(token), { code: 'ETIMEDOUT' });
+    const second = Object.assign(new Error(token), { code: 'ENETUNREACH' });
+    throw new TypeError('fetch failed', { cause: new AggregateError([first, second]) });
+  });
+  await assert.rejects(telegram.call('getUpdates', {}), error => {
+    assert.match(error.message, /Telegram getUpdates: ETIMEDOUT, ENETUNREACH/);
+    assert.ok(!error.message.includes(token));
+    return true;
+  });
+});
+
 test('Báo phản hồi muộn khi nhận lại lệnh, rồi vẫn mở đúng bảng', async () => {
   const digest = { day: '2026-12-17', news: [], paper: [] };
   const replies = [];
@@ -378,6 +401,18 @@ test('Gọi Gemini với model đã chọn và ghi lỗi API mà không lộ key
     { kind: 'news', title: article().title, description: article().description },
   ]);
   assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('Log giữ thông báo FAILED_PRECONDITION của Gemini và che key', async t => {
+  const digest = { news: [article()], paper: [] };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: { status: 'FAILED_PRECONDITION', message: 'User location is not supported.\nKey: fake-key' },
+  }, { status: 400 }));
+  const log = t.mock.method(console, 'error', () => {});
+  assert.equal(await addSummaries(digest, { GEMINI_API_KEY: 'fake-key' }), digest);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.match(log.mock.calls[0].arguments[0], /400 FAILED_PRECONDITION · User location is not supported\. Key: \[redacted\]/);
+  assert.doesNotMatch(log.mock.calls[0].arguments[0], /fake-key|\n/);
 });
 
 test('Dùng nội dung nguồn khi Gemini trả phản hồi bị chặn hoặc chưa hoàn tất', async t => {

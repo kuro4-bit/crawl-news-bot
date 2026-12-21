@@ -18,11 +18,22 @@ export class Telegram {
   }
 
   async call(method, parameters) {
-    const response = await fetch(`https://api.telegram.org/bot${this.token}/${method}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parameters),
-      signal: AbortSignal.timeout(method === 'getUpdates' ? 30_000 : 12_000),
-    });
-    const result = await response.json();
+    let response;
+    let result;
+    try {
+      response = await fetch(`https://api.telegram.org/bot${this.token}/${method}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parameters),
+        signal: AbortSignal.timeout(method === 'getUpdates' ? 30_000 : 12_000),
+      });
+      result = await response.json();
+    } catch (error) {
+      const causes = error.cause instanceof AggregateError ? error.cause.errors : [error.cause];
+      const codes = [...new Set(causes.map(cause => cause?.code).filter(code =>
+        typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code)))];
+      const detail = error.name === 'TimeoutError' ? 'hết thời gian chờ' : codes.join(', ');
+      const responseError = response ? `HTTP ${response.status}, không đọc được phản hồi` : 'không kết nối được';
+      throw new Error(`Telegram ${method}: ${detail || responseError}`);
+    }
     if (!result.ok) throw new TelegramError(result.error_code ?? response.status, result.parameters?.retry_after);
     return result.result;
   }

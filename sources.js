@@ -17,7 +17,18 @@ const aiTopic = /\b(ai|llms?|machine learning|deep learning|openai|anthropic|cla
 
 export async function fetchJson(url, options = {}, timeout = 10_000) {
   const response = await fetch(url, { ...options, signal: AbortSignal.timeout(timeout) });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    const details = [`HTTP ${response.status}`];
+    if ([403, 429].includes(response.status) && new URL(url).hostname === 'api.github.com') {
+      const result = await response.json().catch(() => null);
+      if (typeof result?.message === 'string') details.push(plainText(result.message).replace(/\p{Cc}+/gu, ' ').slice(0, 250));
+      for (const header of ['x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after']) {
+        const value = response.headers.get(header);
+        if (/^\d{1,12}$/.test(value ?? '')) details.push(`${header}=${value}`);
+      }
+    }
+    throw new Error(details.filter(Boolean).join(' · '));
+  }
   return response.json();
 }
 
