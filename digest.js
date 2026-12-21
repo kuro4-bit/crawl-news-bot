@@ -36,6 +36,14 @@ function titleWords(title) {
     .filter(word => !stopWords.has(word)));
 }
 
+export function hasNewsContext(title, description) {
+  if (!description?.trim()) return false;
+  const titleTerms = titleWords(title);
+  return [...titleWords(description)].some(word => !titleTerms.has(word));
+}
+
+const hasContext = item => item.kind === 'news' ? hasNewsContext(item.title, item.description) : Boolean(item.description);
+
 function similarNews(left, right) {
   if (Math.abs(left.published - right.published) > 2 * dayMs) return false;
   const versions = title => (title.toLowerCase().match(/\bv?\d+(?:\.\d+)+\b/g) ?? [])
@@ -81,7 +89,7 @@ export function makeDigest(items, now = new Date(), delivered = []) {
     seen.set(key, match);
     match.votes = Math.max(match.votes, item.votes);
     match.code ??= item.code;
-    if (!match.description) match.description = item.description;
+    if (!hasContext(match) && hasContext(item)) match.description = item.description;
     if (item.url !== match.url && match.related.length < 3 && !match.related.includes(item.url)) match.related.push(item.url);
   }
   const fresh = groups.filter(item => !delivered.some(old => item.kind === old.kind &&
@@ -90,7 +98,7 @@ export function makeDigest(items, now = new Date(), delivered = []) {
   fresh.sort((a, b) => score(b, now) - score(a, now) || b.published - a.published || a.url.localeCompare(b.url));
   return {
     day: vietnamDay(now),
-    news: fresh.filter(item => item.kind === 'news').slice(0, 5),
+    news: fresh.filter(item => item.kind === 'news' && hasContext(item)).slice(0, 5),
     paper: fresh.filter(item => item.kind === 'paper').slice(0, 3),
   };
 }
@@ -109,16 +117,18 @@ export function render(digest, kind, html = false) {
   const kinds = kind ? [kind] : Object.keys(boardNames);
   const sections = kinds.map(section => {
     const list = digest[section].map((item, index) => {
-      const evidence = item.summary || item.description;
-      const label = item.kind === 'paper' ? 'Dựa trên abstract' : item.summary ? 'Tóm tắt' : 'Trích nguồn';
+      const title = item.translatedTitle || item.title;
+      const summary = item.kind === 'news' && !hasNewsContext(title, item.summary) ? '' : item.summary;
+      const evidence = summary || item.description;
+      const label = item.kind === 'paper' ? 'Dựa trên abstract' : summary ? 'Tóm tắt' : 'Trích nguồn';
+      const evidenceLimit = item.kind === 'paper' ? 135 : kind ? 320 : 240;
       const links = [link(item.source, item.url)];
       if (kind && item.code) links.push(link('Code', item.code));
       if (kind) item.related.forEach((url, index) => links.push(link(`Đọc thêm ${index + 1}`, url)));
-      const reason = item.reason || (item.kind === 'paper' ? 'Được cộng đồng Hugging Face bình chọn.' :
-        item.origin ? 'Có thông báo từ nguồn chính thức.' : 'Được thảo luận trên Hacker News.');
-      return [bold(`${index + 1}. ${clip(item.translatedTitle || item.title, 125)}`),
-        evidence && `${label}: ${text(clip(evidence, 135))}`,
-        `Đáng chú ý: ${text(clip(reason, 90))}`,
+      const reason = item.reason || (item.kind === 'paper' ? 'Được cộng đồng Hugging Face bình chọn.' : '');
+      return [bold(`${index + 1}. ${clip(title, 125)}`),
+        evidence && `${label}: ${text(clip(evidence, evidenceLimit))}`,
+        reason && `Đáng chú ý: ${text(clip(reason, 90))}`,
         links.join(' · ')].filter(Boolean).join('\n');
     });
     return `${bold(boardNames[section])}\n${list.join('\n\n') || 'Chưa có mục mới phù hợp.'}`;

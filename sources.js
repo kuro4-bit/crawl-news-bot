@@ -1,4 +1,6 @@
 import { parseXml } from '@rgrove/parse-xml';
+import { fetchArticleExcerpt } from './article.js';
+import { hasNewsContext } from './digest.js';
 
 const hnBase = 'https://hacker-news.firebaseio.com/v0';
 const feeds = [
@@ -55,7 +57,7 @@ export function parseFeed(xml, source, feedUrl) {
   });
 }
 
-async function fromHackerNews(get, warn) {
+async function fromHackerNews(get, getArticle, warn) {
   const ids = await get(`${hnBase}/topstories.json`);
   const stories = [];
   for (let i = 0; i < Math.min(ids.length, 60); i += 12) {
@@ -66,9 +68,15 @@ async function fromHackerNews(get, warn) {
   }
   if (!stories.length && ids.length) throw new Error('Không đọc được các bài Hacker News');
   if (stories.length < Math.min(ids.length, 60)) warn('Hacker News: một số bài không tải được.');
-  return stories.filter(story => story?.type === 'story' && story.url && !story.dead && !story.deleted && aiTopic.test(story.title))
+  const items = stories.filter(story => story?.type === 'story' && story.url && !story.dead && !story.deleted && aiTopic.test(story.title))
     .map(story => ({ kind: 'news', title: plainText(story.title), url: story.url, source: 'Hacker News',
       origin: false, published: story.time * 1000, votes: story.score ?? 0, description: plainText(story.text) }));
+  const needsContext = items.filter(item => !hasNewsContext(item.title, item.description)).slice(0, 12);
+  const excerpts = await Promise.allSettled(needsContext.map(async item => getArticle(item.url, item.title)));
+  for (const [index, result] of excerpts.entries()) {
+    if (result.status === 'fulfilled' && result.value) needsContext[index].description = result.value;
+  }
+  return items;
 }
 
 async function fromReleases(get, repo, source) {
@@ -91,9 +99,9 @@ async function fromPapers(get) {
   });
 }
 
-export async function collect({ get = fetchJson, getText = fetchText, warn = console.error } = {}) {
+export async function collect({ get = fetchJson, getText = fetchText, getArticle = fetchArticleExcerpt, warn = console.error } = {}) {
   const sources = [
-    ['Hacker News', () => fromHackerNews(get, warn)],
+    ['Hacker News', () => fromHackerNews(get, getArticle, warn)],
     ...feeds.map(([name, url]) => [name, async () => parseFeed(await getText(url), name, url)]),
     ...releases.map(([repo, name]) => [name, () => fromReleases(get, repo, name)]),
     ['Hugging Face Daily Papers', () => fromPapers(get)],

@@ -10,6 +10,7 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@rgrove/parse-xml": "^4.2.0"
+    "@rgrove/parse-xml": "^4.2.0",
+    "htmlparser2": "^10.0.0"
   }
 }

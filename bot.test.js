@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { excerptFromHtml, fetchArticleExcerpt } from './article.js';
 import { deliver, withinMorningWindow } from './bot.js';
 import { makeDigest, normalize, render, vietnamDay } from './digest.js';
 import { collect, parseFeed } from './sources.js';
@@ -13,7 +14,7 @@ import { respond, TelegramError } from './telegram.js';
 const morning = new Date('2026-12-17T01:00:00Z');
 const yesterday = +morning - 60 * 60_000;
 const article = (fields = {}) => ({ kind: 'news', title: 'Acme Nova 2.1 open coding model released', url: 'https://acme.example/nova',
-  source: 'Acme', origin: true, description: 'A coding model.', published: yesterday, votes: 0, ...fields });
+  source: 'Acme', origin: true, description: 'It runs locally with 8 GB of memory.', published: yesterday, votes: 0, ...fields });
 
 test('Đọc RSS và Atom, kể cả CDATA và URL tương đối', () => {
   const rss = `<rss><channel><item><title>One &amp; two</title><link>/one</link><pubDate>${morning.toUTCString()}</pubDate><description><![CDATA[<p>Details</p>]]></description></item></channel></rss>`;
@@ -40,8 +41,53 @@ test('Dùng được dữ liệu paper khi các nguồn khác lỗi', async () =
   await assert.rejects(collect({ get: failing, getText: failing, warn: () => {} }), /Không tải được nguồn nào/);
 });
 
+test('Đọc mô tả và đoạn mở đầu bài gốc, bỏ qua điều hướng và nội dung ẩn', async () => {
+  const html = `<html><head><meta property="og:description" content="The update adds local inference &amp; smaller downloads."></head>
+    <body><article><nav><p>Links to other stories should never appear in this excerpt.</p></nav>
+    <p>The model can now run on consumer hardware with eight gigabytes of memory.</p>
+    <p hidden>This hidden paragraph should not appear in the description.</p></article></body></html>`;
+  const excerpt = excerptFromHtml(html, 'Acme releases its AI model');
+  assert.match(excerpt, /local inference & smaller downloads/);
+  assert.match(excerpt, /consumer hardware with eight gigabytes of memory/);
+  assert.doesNotMatch(excerpt, /other stories|hidden paragraph/);
+  await assert.rejects(fetchArticleExcerpt('http://127.0.0.1/', 'Tin thử'), /URL bài viết không hợp lệ/);
+});
+
+test('Tin Hacker News có ngữ cảnh khi thiếu bản tóm tắt của Gemini', async () => {
+  const stories = [
+    { title: 'A new AI editor', url: 'https://example.com/editor', score: 90 },
+    { title: 'An AI headline with no source context', url: 'https://example.com/headline', score: 100 },
+    { title: 'How I run an LLM', url: 'https://example.com/setup', text: 'I ran a local model on a laptop.' },
+  ];
+  const requests = [];
+  const context = 'The editor checks proposed code changes locally before showing them to the developer.';
+  const items = await collect({
+    get: async url => {
+      if (url.endsWith('/topstories.json')) return [0, 1, 2];
+      const match = url.match(/\/item\/(\d+)\.json$/);
+      if (match) return { ...stories[Number(match[1])], type: 'story', time: yesterday / 1000 };
+      throw new Error('offline');
+    },
+    getText: async () => { throw new Error('offline'); },
+    getArticle: async url => {
+      requests.push(url);
+      if (url === stories[0].url) return context;
+      throw new Error('offline');
+    },
+    warn: () => {},
+  });
+  const digest = makeDigest(normalize(items), morning);
+  assert.deepEqual(requests, [stories[0].url, stories[1].url]);
+  assert.deepEqual(digest.news.map(item => item.title), [stories[0].title, stories[2].title]);
+  digest.news[0].summary = stories[0].title;
+  const board = render(digest, 'news');
+  assert.ok(board.includes(`Trích nguồn: ${context}`));
+  assert.doesNotMatch(board, /headline with no source context|Được thảo luận trên Hacker News/);
+});
+
 test('Gộp URL, sự kiện và paper nhưng giữ hai phiên bản model', () => {
-  const items = [article(), article({ source: 'Hacker News', origin: false, votes: 100, url: 'https://acme.example/nova?utm_source=hn' }),
+  const items = [article({ description: article().title }),
+    article({ source: 'Hacker News', origin: false, votes: 100, url: 'https://acme.example/nova?utm_source=hn' }),
     article({ source: 'Other', origin: false, title: 'Acme released Nova 2.1 open coding model', url: 'https://other.example/one' }),
     article({ title: 'Acme Nova 2.2 open coding model released', url: 'https://acme.example/nova-2-2' }),
     article({ kind: 'paper', title: 'A study', url: 'https://arxiv.org/pdf/2612.12345v2.pdf' }),
@@ -53,6 +99,7 @@ test('Gộp URL, sự kiện và paper nhưng giữ hai phiên bản model', () 
   const release = digest.news.find(item => item.url === 'https://acme.example/nova');
   assert.deepEqual(release.related, ['https://other.example/one']);
   assert.equal(release.votes, 100);
+  assert.equal(release.description, article().description);
   assert.equal(makeDigest(normalize(items), morning, [release]).news.length, 1);
 });
 
@@ -67,6 +114,8 @@ test('Giờ gửi dùng múi giờ Việt Nam và phần văn bản Telegram v�
   assert.match(html, /&lt;test&gt;/);
   const visible = html.replace(/<[^>]*>/g, '').replace(/&(?:lt|gt|amp);/g, 'a');
   assert.ok(visible.length < 4096);
+  const board = render(digest, 'news', true).replace(/<[^>]*>/g, '').replace(/&(?:lt|gt|amp);/g, 'a');
+  assert.ok(board.length < 4096);
 });
 
 test('Gửi một lần, lưu SQLite và mở đúng bảng sau khi khởi động lại', async t => {
@@ -144,23 +193,51 @@ test('Hướng dẫn khi gặp tin nhắn lạ và báo lỗi khi không đọc 
   assert.equal(log.mock.callCount(), 2);
 });
 
-test('Dùng model mới và ghi lỗi API mà không lộ key', async t => {
+test('Gọi Gemini với model đã chọn và ghi lỗi API mà không lộ key', async t => {
   const digest = { news: [article()], paper: [] };
   const calls = [];
-  const fetch = t.mock.method(globalThis, 'fetch', async (_url, options) => {
-    calls.push(JSON.parse(options.body));
-    if (calls.length === 1) return Response.json({ error: { code: 'invalid_api_key', message: 'fake-key' } }, { status: 401 });
-    return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text: JSON.stringify({ items: [
-      { title: 'Tiêu đề', summary: 'Một model lập trình.', reason: 'Có bản công bố.' },
-    ] }) }] }] });
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, headers: options.headers, body: JSON.parse(options.body) });
+    if (calls.length === 1) {
+      return Response.json({ error: { status: 'PERMISSION_DENIED', message: 'fake-key' } }, { status: 403 });
+    }
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { thought: true, text: 'Bỏ qua nội dung suy luận.' },
+      { text: '{"items":[' },
+      { text: JSON.stringify({ title: 'Tiêu đề', summary: 'Một model lập trình.', reason: 'Có bản công bố.' }) },
+      { text: ']}' },
+    ] } }] });
   });
   const log = t.mock.method(console, 'error', () => {});
-  await addSummaries(digest, { OPENAI_API_KEY: 'fake-key' });
-  assert.match(log.mock.calls[0].arguments[0], /HTTP 401 invalid_api_key/);
+  assert.equal(await addSummaries(digest, {}), digest);
+  assert.equal(fetch.mock.callCount(), 0);
+  await addSummaries(digest, { GEMINI_API_KEY: 'fake-key' });
+  assert.match(log.mock.calls[0].arguments[0], /Gemini API HTTP 403 PERMISSION_DENIED/);
   assert.doesNotMatch(log.mock.calls[0].arguments[0], /fake-key/);
   assert.equal(digest.news[0].summary, undefined);
-  await addSummaries(digest, { OPENAI_API_KEY: 'fake-key' });
+  await addSummaries(digest, { GEMINI_API_KEY: 'fake-key', GEMINI_MODEL: 'gemini-3.6-flash' });
   assert.equal(digest.news[0].summary, 'Một model lập trình.');
-  assert.equal(calls[0].model, 'gpt-6.1-terra');
+  assert.equal(calls[0].url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+  assert.match(calls[1].url, /\/gemini-3\.6-flash:generateContent$/);
+  assert.equal(calls[1].headers['x-goog-api-key'], 'fake-key');
+  assert.equal(calls[1].body.generationConfig.responseFormat.text.mimeType, 'APPLICATION_JSON');
+  assert.deepEqual(JSON.parse(calls[1].body.contents[0].parts[0].text), [
+    { kind: 'news', title: article().title, description: article().description },
+  ]);
   assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('Dùng nội dung nguồn khi Gemini trả phản hồi bị chặn hoặc chưa hoàn tất', async t => {
+  const digest = { news: [article()], paper: [] };
+  const results = [
+    { promptFeedback: { blockReason: 'SAFETY' } },
+    { candidates: [{ finishReason: 'MAX_TOKENS' }] },
+  ];
+  t.mock.method(globalThis, 'fetch', async () => Response.json(results.shift()));
+  const log = t.mock.method(console, 'error', () => {});
+  for (const reason of ['SAFETY', 'MAX_TOKENS']) {
+    assert.equal(await addSummaries(digest, { GEMINI_API_KEY: 'fake-key' }), digest);
+    assert.deepEqual(digest.news, [article()]);
+    assert.match(log.mock.calls.at(-1).arguments[0], new RegExp(reason));
+  }
 });

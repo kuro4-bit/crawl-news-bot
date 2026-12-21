@@ -2,6 +2,8 @@
 
 Bot Telegram gom tin AI và nghiên cứu, gộp bài trùng và gửi bản tin lúc **08:00 giờ Việt Nam** (`Asia/Ho_Chi_Minh`). Mỗi bản tin có tối đa **5 tin AI** và **3 paper**. Hai nút **Tin AI** và **Paper nổi bật** mở từng bảng từ bản tin đã gửi.
 
+Với mục Hacker News chỉ có tiêu đề, bot thử lấy mô tả và đoạn mở đầu từ bài gốc. Tin AI thiếu ngữ cảnh sau khi gộp nguồn sẽ được bỏ qua. Bảng **Tin AI** hiển thị phần tóm tắt dài hơn bản tin chính.
+
 ## Cài đặt lần đầu
 
 Cần Node.js 24 trở lên và truy cập Internet. Chạy các lệnh sau trong PowerShell từ thư mục repo.
@@ -17,11 +19,13 @@ notepad .env
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Token lấy từ [@BotFather](https://t.me/BotFather). |
 | `TELEGRAM_CHAT_ID` | ID dạng số của chat nhận tin. Với nhóm công khai hoặc kênh công khai, có thể dùng `@username`. |
-| `OPENAI_API_KEY` | Key API OpenAI hợp lệ để bot tóm tắt bằng tiếng Việt. Có thể để trống. |
-| `OPENAI_MODEL` | Mặc định `gpt-6.1-terra`. Chỉ đổi nếu key có quyền dùng model đã chọn. |
+| `GEMINI_API_KEY` | Key API từ [Google AI Studio](https://aistudio.google.com/apikey) để bot tóm tắt bằng tiếng Việt. Có thể để trống. |
+| `GEMINI_MODEL` | Mặc định `gemini-3.5-flash-lite`. Nếu đổi, chọn model Gemini hỗ trợ đầu ra JSON có cấu trúc và có thể dùng với key của bạn. |
 | `NEWS_DB_PATH` | Vị trí SQLite, mặc định `data/news.sqlite` tính từ thư mục chạy bot. |
 
 Giữ token và key trong `.env` trên máy chạy bot. Git đã bỏ qua `.env`, các file `.env.*` chứa cấu hình riêng và thư mục `data/` mặc định.
+
+Nếu đã có `.env` từ phiên bản dùng OpenAI, thêm `GEMINI_API_KEY`, chạy `node --env-file=.env preview.js` để kiểm tra rồi khởi động lại `bot.js run`.
 
 ### Lấy chat ID cho chat riêng
 
@@ -130,8 +134,9 @@ try {
 | Telegram `401` | Kiểm tra token của đúng bot trong `.env`. Nếu đã đổi token ở BotFather, cập nhật file rồi khởi động lại. |
 | Telegram `400` hoặc `403` khi gửi | Kiểm tra chat ID. Với chat riêng, dùng ID tài khoản đã nhắn `/start`, tránh dùng ID của bot. Với nhóm hoặc kênh, kiểm tra bot còn ở trong chat và có quyền gửi bài. |
 | Telegram `409` khi nhận lệnh | Kiểm tra tiến trình `run` trùng, lệnh `getUpdates` đang chạy hoặc webhook cũ. Dừng tiến trình thừa và chỉ giữ một chế độ nhận cập nhật. |
-| OpenAI `401 invalid_api_key` | Nhập key OpenAI hợp lệ vào `.env`, chạy xem trước để kiểm tra rồi khởi động lại bot. Trong lúc lỗi, bản tin dùng tiêu đề và trích đoạn gốc. |
-| OpenAI `model_not_found` | Kiểm tra `OPENAI_MODEL` và quyền truy cập model của key. Thử lại bằng `preview.js` trước khi gửi thật. |
+| Gemini `400 INVALID_ARGUMENT`, `401` hoặc `403` | Kiểm tra `GEMINI_API_KEY` và quyền gọi Gemini API. Với lỗi `400`, kiểm tra model có hỗ trợ đầu ra JSON có cấu trúc. Trong lúc lỗi, bản tin dùng tiêu đề và trích đoạn gốc. |
+| Gemini `404 NOT_FOUND` | Kiểm tra `GEMINI_MODEL` và quyền truy cập model. Thử lại bằng `preview.js` trước khi gửi thật. |
+| Gemini `429 RESOURCE_EXHAUSTED` | Kiểm tra hạn mức của dự án trên Google AI Studio. Trong lúc lỗi, bản tin dùng nội dung nguồn. |
 | Tin hoặc paper ít hơn bình thường | Xem log lỗi nguồn. Bot có thể dùng các nguồn còn tải được và dữ liệu đã lưu, đồng thời bỏ qua mục đã gửi gần đây. |
 
 ## Dữ liệu và nơi chỉnh hành vi
@@ -139,5 +144,5 @@ try {
 - [sources.js](sources.js) chứa danh sách RSS của OpenAI, Google AI, Hugging Face Blog, cùng Hacker News, GitHub Releases và Hugging Face Daily Papers.
 - [digest.js](digest.js) lọc và xếp hạng mục, rồi chọn tối đa 5 tin và 3 paper. Tin dùng cửa sổ 48 giờ, paper dùng 5 ngày. Bot gộp URL có mã theo dõi, paper theo mã arXiv và tin cùng sự kiện khi tiêu đề đủ giống. Hai bài viết rất khác tiêu đề vẫn có thể lọt qua bộ lọc.
 - [bot.js](bot.js) chứa khung giờ gửi và lịch kiểm tra. Khung giờ hiện được đặt trong mã.
-- [summarize.js](summarize.js) chứa phần tóm tắt tiếng Việt. Paper được tóm tắt dựa trên abstract. Khi thiếu key hoặc API lỗi, bot dùng nội dung nguồn.
+- [summarize.js](summarize.js) gọi Gemini API để tóm tắt tiếng Việt. Paper được tóm tắt dựa trên abstract. Khi thiếu key hoặc API lỗi, bot dùng nội dung nguồn.
 - SQLite lưu các mục đã gom, bản tin theo ngày và lịch sử gửi. Giữ `data/` hoặc vị trí `NEWS_DB_PATH` trên ổ đĩa lâu dài để hai bảng và cơ chế chống gửi lặp vẫn hoạt động sau khi khởi động lại.
