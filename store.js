@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { hasNewsContext } from './digest.js';
 
 export class Store {
   constructor(path) {
@@ -25,10 +26,18 @@ export class Store {
   saveItems(items, cutoff, updatedAt = Date.now()) {
     const write = this.db.prepare(`INSERT INTO items VALUES (?, ?, ?, ?)
       ON CONFLICT(source, url) DO UPDATE SET published = excluded.published, payload = excluded.payload`);
+    const previousItem = this.db.prepare('SELECT payload FROM items WHERE source = ? AND url = ?');
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const item of items) {
-        if (item.published >= cutoff) write.run(item.source, item.url, item.published, JSON.stringify(item));
+        if (!(item.published >= cutoff)) continue;
+        let payload = item;
+        if (item.kind === 'news' && !hasNewsContext(item.title, item.description)) {
+          const previous = previousItem.get(item.source, item.url);
+          const description = previous && JSON.parse(previous.payload).description;
+          if (hasNewsContext(item.title, description)) payload = { ...item, description };
+        }
+        write.run(item.source, item.url, item.published, JSON.stringify(payload));
       }
       this.db.prepare('DELETE FROM items WHERE published < ?').run(cutoff);
       this.db.prepare(`INSERT INTO source_scan VALUES (1, ?)

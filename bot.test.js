@@ -3,13 +3,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { excerptFromHtml, fetchArticleExcerpt } from './article.js';
 import { createLatestReader, createSourceScanner, deliver, withinMorningWindow } from './bot.js';
 import { makeDigest, normalize, render, vietnamDay } from './digest.js';
 import { collect, parseFeed } from './sources.js';
 import { Store } from './store.js';
 import { addSummaries } from './summarize.js';
-import { respond, Telegram, TelegramError } from './telegram.js';
+import { poll, respond, Telegram, TelegramError } from './telegram.js';
 
 const morning = new Date('2026-12-17T01:00:00Z');
 const yesterday = +morning - 60 * 60_000;
@@ -176,6 +177,30 @@ test('Quét ngay khi bật, chia sẻ lượt quét lúc 08:00 và giữ dữ li
   assert.equal(deliveries, 1);
 });
 
+test('/latest giữ trích đoạn đã lưu khi lượt quét lại thiếu ngữ cảnh', async t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  let now = +morning;
+  let entry = article({ source: 'Hacker News', origin: false });
+  const scanner = createSourceScanner(store, { clock: () => now, load: async () => [entry] });
+  const getLatest = createLatestReader(store, { clock: () => now, summarize: async digest => digest });
+  await scanner.scanIfDue();
+  const saved = entry.description;
+  assert.equal((await getLatest()).news[0].description, saved);
+
+  const replacement = 'The new build ships with offline support.';
+  for (const [description, expected] of [['', saved], [entry.title, saved], [replacement, replacement]]) {
+    now += 30 * 60_000;
+    entry = { ...entry, description, votes: entry.votes + 1 };
+    await scanner.scanIfDue();
+    const latest = await getLatest();
+    assert.equal(latest.updatedAt, now);
+    assert.equal(latest.news.length, 1);
+    assert.equal(latest.news[0].description, expected);
+    assert.equal(latest.news[0].votes, entry.votes);
+  }
+});
+
 test('/latest hiện tin hôm nay theo giờ Việt Nam và giữ /news là bản tin sáng', async t => {
   const store = new Store(':memory:');
   t.after(() => store.close());
@@ -253,6 +278,43 @@ test('Các lệnh trong menu trả đúng bảng của chat cấu hình', async 
   }
   await respond(context, { message: { text: '/digest', chat: { id: 456 } } });
   assert.deepEqual(replies, [undefined, undefined, 'news', 'paper'].map(kind => ({ chat: 123, snapshot: digest, kind })));
+});
+
+test('Tiếp tục nhận lệnh và trả nút bấm khi /latest chờ tóm tắt', async () => {
+  const summary = Promise.withResolvers();
+  const replies = [];
+  const offsets = [];
+  const digest = { day: '2026-12-17', news: [], paper: [] };
+  const chat = { id: 123 };
+  const commands = [
+    { message: { chat: { id: 456 }, text: '/latest' } },
+    { message: { chat, text: '/latest@crawnewsbot' } },
+    { message: { chat, text: '/news' } },
+    { callback_query: { id: '1', message: { chat }, data: 'paper:2026-12-17' } },
+    { message: { chat, text: '/latest' } },
+  ];
+  let summaries = 0;
+  const context = { target: '123', store: { sent: () => digest },
+    getLatest: () => { summaries++; return summary.promise; },
+    telegram: {
+      call: async (method, params) => {
+        if (method === 'answerCallbackQuery') return replies.push(method);
+        offsets.push(params.offset);
+        if (offsets.length > 1) throw new TelegramError(409);
+        return commands.map((update, index) => ({ ...update, update_id: index + 1 }));
+      },
+      sendDigest: async (_chat, snapshot, kind) => replies.push(snapshot.updatedAt ? 'latest' : kind),
+    },
+  };
+  const stopped = assert.rejects(poll(context), error => error.code === 409);
+  await nextTurn();
+  const whileWaiting = { replies: [...replies], offsets: [...offsets] };
+  summary.resolve({ ...digest, updatedAt: +morning });
+  await stopped;
+
+  assert.deepEqual(whileWaiting, { replies: ['news', 'answerCallbackQuery', 'paper'], offsets: [0, 6] });
+  assert.deepEqual(replies, ['news', 'answerCallbackQuery', 'paper', 'latest']);
+  assert.equal(summaries, 1);
 });
 
 test('Báo phản hồi muộn khi nhận lại lệnh, rồi vẫn mở đúng bảng', async () => {
