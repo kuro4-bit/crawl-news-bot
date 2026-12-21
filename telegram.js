@@ -28,13 +28,16 @@ export class Telegram {
   }
 
   sendDigest(chat, digest, kind, notice) {
-    return this.call('sendMessage', {
+    const message = {
       chat_id: chat, text: [notice, render(digest, kind, true)].filter(Boolean).join('\n\n'), parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
-      reply_markup: { inline_keyboard: [Object.entries(boardNames).map(([key, text]) => ({
+    };
+    if (digest.updatedAt === undefined) {
+      message.reply_markup = { inline_keyboard: [Object.entries(boardNames).map(([key, text]) => ({
         text, callback_data: `${key}:${digest.day}`,
-      }))] },
-    });
+      }))] };
+    }
+    return this.call('sendMessage', message);
   }
 }
 
@@ -42,7 +45,7 @@ function matchesChat(chat, target) {
   return chat && (String(chat.id) === target || (chat.username && `@${chat.username.toLowerCase()}` === target.toLowerCase()));
 }
 
-export async function respond({ telegram, store, target }, update) {
+export async function respond({ telegram, store, target, getLatest }, update) {
   const callback = update.callback_query;
   const message = callback?.message ?? update.message;
   if (!matchesChat(message?.chat, target)) {
@@ -53,6 +56,7 @@ export async function respond({ telegram, store, target }, update) {
   let kind;
   let day;
   let notice;
+  let latest = false;
   if (callback) {
     const match = /^(news|paper):(\d{4}-\d{2}-\d{2})$/.exec(callback.data ?? '');
     if (!match) {
@@ -64,21 +68,22 @@ export async function respond({ telegram, store, target }, update) {
     const text = message.text?.trim();
     if (!text || message.from?.is_bot) return;
     if (Number.isInteger(message.date) && Date.now() - message.date * 1000 > 60_000) notice = delayedReply;
-    const command = text.match(/^\/(start|news|papers|digest)(?:@\w+)?(?:\s|$)/)?.[1];
+    const command = text.match(/^\/(start|news|papers|digest|latest)(?:@\w+)?(?:\s|$)/)?.[1];
     if (!command) {
       if (message.chat.type === 'private') {
-        const help = 'Bot chưa hiểu tin nhắn này. Dùng /digest để xem bản tin, /news để xem tin AI hoặc /papers để xem nghiên cứu.';
+        const help = 'Bot chưa hiểu tin nhắn này. Dùng /latest để xem tin mới trong ngày, /digest để xem bản tin sáng, /news để xem tin AI hoặc /papers để xem nghiên cứu.';
         await telegram.call('sendMessage', { chat_id: chat, text: [notice, help].filter(Boolean).join('\n\n') });
       }
       return;
     }
-    kind = { news: 'news', papers: 'paper' }[command];
+    latest = command === 'latest';
+    kind = { news: 'news', latest: 'news', papers: 'paper' }[command];
   }
 
   let snapshot;
   let errorText;
   try {
-    snapshot = store.sent(target, day);
+    snapshot = latest ? await getLatest() : store.sent(target, day);
   } catch (error) {
     console.error(`Không đọc được bản tin: ${error.message}`);
     errorText = unavailable;
@@ -87,13 +92,16 @@ export async function respond({ telegram, store, target }, update) {
     await telegram.call('answerCallbackQuery', { callback_query_id: callback.id,
       ...(snapshot ? {} : { text: errorText ?? 'Bản tin này hiện không khả dụng.' }) });
   } else if (!snapshot) {
-    const text = errorText ?? 'Chưa có bản tin đã gửi. Lịch gửi lúc 08:00 giờ Việt Nam.';
+    const empty = latest ? 'Chưa có dữ liệu quét nguồn. Bạn thử lại sau ít phút nhé.' :
+      'Chưa có bản tin đã gửi. Lịch gửi lúc 08:00 giờ Việt Nam.';
+    const text = errorText ?? empty;
     await telegram.call('sendMessage', { chat_id: chat, text: [notice, text].filter(Boolean).join('\n\n') });
   }
   if (snapshot) await telegram.sendDigest(chat, snapshot, kind, notice);
 }
 
-export async function poll({ telegram, store, target }) {
+export async function poll(context) {
+  const { telegram } = context;
   let offset = 0;
   while (true) {
     try {
@@ -101,7 +109,7 @@ export async function poll({ telegram, store, target }) {
       for (const update of updates) {
         offset = update.update_id + 1;
         try {
-          await respond({ telegram, store, target }, update);
+          await respond(context, update);
         } catch (error) {
           console.error(`Không xử lý được cập nhật Telegram: ${error.message}`);
         }

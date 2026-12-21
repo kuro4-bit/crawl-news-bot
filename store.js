@@ -16,10 +16,13 @@ export class Store {
         chat TEXT, day TEXT, status TEXT, payload TEXT, message_id INTEGER,
         PRIMARY KEY (chat, day)
       );
+      CREATE TABLE IF NOT EXISTS source_scan (
+        id INTEGER PRIMARY KEY CHECK (id = 1), updated_at INTEGER NOT NULL
+      );
     `);
   }
 
-  saveItems(items, cutoff) {
+  saveItems(items, cutoff, updatedAt = Date.now()) {
     const write = this.db.prepare(`INSERT INTO items VALUES (?, ?, ?, ?)
       ON CONFLICT(source, url) DO UPDATE SET published = excluded.published, payload = excluded.payload`);
     this.db.exec('BEGIN IMMEDIATE');
@@ -28,6 +31,8 @@ export class Store {
         if (item.published >= cutoff) write.run(item.source, item.url, item.published, JSON.stringify(item));
       }
       this.db.prepare('DELETE FROM items WHERE published < ?').run(cutoff);
+      this.db.prepare(`INSERT INTO source_scan VALUES (1, ?)
+        ON CONFLICT(id) DO UPDATE SET updated_at = MAX(source_scan.updated_at, excluded.updated_at)`).run(updatedAt);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -38,6 +43,12 @@ export class Store {
   itemsSince(cutoff) {
     return this.db.prepare('SELECT payload FROM items WHERE published >= ?').all(cutoff)
       .map(row => JSON.parse(row.payload));
+  }
+
+  latestItems() {
+    const rows = this.db.prepare(`SELECT updated_at, payload FROM source_scan LEFT JOIN items ON TRUE WHERE id = 1`).all();
+    if (!rows.length) return;
+    return { updatedAt: rows[0].updated_at, items: rows.filter(row => row.payload).map(row => JSON.parse(row.payload)) };
   }
 
   delivery(chat, day) {

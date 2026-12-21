@@ -69,13 +69,18 @@ function score(item, now) {
   return (item.kind === 'news' && item.origin ? 3 : 0) + Math.log1p(Math.max(0, item.votes)) / 2 - age;
 }
 
-export function makeDigest(items, now = new Date(), delivered = []) {
+export function makeDigest(items, now = new Date(), delivered = [], { latestAt } = {}) {
+  const day = vietnamDay(now);
+  const latest = latestAt !== undefined;
   const paperIds = new Set(items.filter(item => item.kind === 'paper').map(item => item.paperId).filter(Boolean));
   const groups = [];
   const seen = new Map();
-  const eligible = items.filter(item => item.published <= +now + 60 * 60_000 &&
-    item.published >= +now - (item.kind === 'news' ? 2 : 5) * dayMs &&
-    (item.kind === 'paper' || !paperIds.has(item.paperId)));
+  const eligible = items.filter(item => {
+    if (latest) return item.kind === 'news' && !paperIds.has(item.paperId) &&
+      item.published <= latestAt && vietnamDay(item.published) === day;
+    return item.published <= +now + 60 * 60_000 && item.published >= +now - (item.kind === 'news' ? 2 : 5) * dayMs &&
+      (item.kind === 'paper' || !paperIds.has(item.paperId));
+  });
   eligible.sort((a, b) => Number(b.origin) - Number(a.origin) || score(b, now) - score(a, now) || a.url.localeCompare(b.url));
   for (const item of eligible) {
     const key = `${item.kind}:${item.paperId ?? item.url}`;
@@ -88,6 +93,7 @@ export function makeDigest(items, now = new Date(), delivered = []) {
     }
     seen.set(key, match);
     match.votes = Math.max(match.votes, item.votes);
+    if (latest) match.published = Math.max(match.published, item.published);
     match.code ??= item.code;
     if (!hasContext(match) && hasContext(item)) match.description = item.description;
     if (item.url !== match.url && match.related.length < 3 && !match.related.includes(item.url)) match.related.push(item.url);
@@ -95,9 +101,9 @@ export function makeDigest(items, now = new Date(), delivered = []) {
   const fresh = groups.filter(item => !delivered.some(old => item.kind === old.kind &&
     ((item.paperId && item.paperId === old.paperId) || [item.url, ...item.related].some(url => [old.url, ...old.related].includes(url)) ||
      (item.kind === 'news' && similarNews(item, old)))));
-  fresh.sort((a, b) => score(b, now) - score(a, now) || b.published - a.published || a.url.localeCompare(b.url));
+  fresh.sort((a, b) => (latest ? 0 : score(b, now) - score(a, now)) || b.published - a.published || a.url.localeCompare(b.url));
   return {
-    day: vietnamDay(now),
+    day,
     news: fresh.filter(item => item.kind === 'news' && hasContext(item)).slice(0, 5),
     paper: fresh.filter(item => item.kind === 'paper').slice(0, 3),
   };
@@ -115,6 +121,7 @@ export function render(digest, kind, html = false) {
   const bold = value => html ? `<b>${text(value)}</b>` : text(value);
   const link = (label, url) => html ? `<a href="${text(url)}">${text(label)}</a>` : `${label}: ${url}`;
   const kinds = kind ? [kind] : Object.keys(boardNames);
+  const latest = digest.updatedAt !== undefined;
   const sections = kinds.map(section => {
     const list = digest[section].map((item, index) => {
       const title = item.translatedTitle || item.title;
@@ -131,7 +138,10 @@ export function render(digest, kind, html = false) {
         reason && `Đáng chú ý: ${text(clip(reason, 90))}`,
         links.join(' · ')].filter(Boolean).join('\n');
     });
-    return `${bold(boardNames[section])}\n${list.join('\n\n') || 'Chưa có mục mới phù hợp.'}`;
+    const entries = list.join('\n\n') || 'Chưa có mục mới phù hợp.';
+    return latest ? entries : `${bold(boardNames[section])}\n${entries}`;
   });
-  return [bold(`Bản tin sáng · ${digest.day}`), ...sections].join('\n\n');
+  const heading = latest ? `${bold(`Tin mới trong ngày · ${digest.day}`)}\n` +
+    `Cập nhật lúc ${vietnamTime(digest.updatedAt)} ngày ${vietnamDay(digest.updatedAt)} (giờ Việt Nam)` : bold(`Bản tin sáng · ${digest.day}`);
+  return [heading, ...sections].join('\n\n');
 }

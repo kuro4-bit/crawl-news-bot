@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { excerptFromHtml, fetchArticleExcerpt } from './article.js';
-import { deliver, withinMorningWindow } from './bot.js';
+import { createLatestReader, createSourceScanner, deliver, withinMorningWindow } from './bot.js';
 import { makeDigest, normalize, render, vietnamDay } from './digest.js';
 import { collect, parseFeed } from './sources.js';
 import { Store } from './store.js';
 import { addSummaries } from './summarize.js';
-import { respond, TelegramError } from './telegram.js';
+import { respond, Telegram, TelegramError } from './telegram.js';
 
 const morning = new Date('2026-12-17T01:00:00Z');
 const yesterday = +morning - 60 * 60_000;
@@ -129,8 +129,10 @@ test('Gửi một lần, lưu SQLite và mở đúng bảng sau khi khởi độ
   const options = { store, telegram, target: '123', now: morning, load: async () => [article()], summarize: async digest => digest };
   const results = await Promise.all([deliver(options), deliver(options)]);
   assert.deepEqual(results.sort(), ['sent', 'skipped']);
+  const sourceSnapshot = store.latestItems();
   store.close();
   store = new Store(path);
+  assert.deepEqual(store.latestItems(), sourceSnapshot);
   assert.equal(await deliver({ ...options, store }), 'sent');
   await respond({ store, telegram, target: '123' }, { callback_query: { id: '1', data: 'news:2026-12-17', message: { chat: { id: 123 } } } });
   assert.equal(messages.length, 2);
@@ -138,6 +140,94 @@ test('Gửi một lần, lưu SQLite và mở đúng bảng sau khi khởi độ
   assert.equal(messages[1][1].news[0].url, 'https://acme.example/nova');
   store.close();
   store = null;
+});
+
+test('Quét ngay khi bật, chia sẻ lượt quét lúc 08:00 và giữ dữ liệu khi nguồn lỗi', async t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  let now = Date.parse('2026-12-17T00:58:00Z');
+  let scans = 0;
+  let deliveries = 0;
+  const scanner = createSourceScanner(store, { clock: () => now, load: async () => {
+    if (++scans === 3) throw new Error('offline');
+    return [article()];
+  } });
+  const options = { store, target: '123', summarize: async digest => digest,
+    telegram: { sendDigest: async () => ({ message_id: ++deliveries }) }, refresh: () => scanner.scan() };
+
+  assert.equal(await scanner.scanIfDue(), now);
+  assert.equal(store.delivery('123', '2026-12-17'), undefined);
+  assert.equal(scanner.scanIfDue(), undefined);
+  now = +morning;
+  const morningScan = scanner.scanIfDue();
+  assert.equal(await deliver({ ...options, now }), 'sent');
+  assert.equal(await morningScan, +morning);
+  assert.equal(scans, 2);
+
+  now += 29 * 60_000;
+  assert.equal(scanner.scanIfDue(), undefined);
+  now += 60_000;
+  await assert.rejects(scanner.scanIfDue(), /offline/);
+  assert.equal(store.latestItems().updatedAt, +morning);
+  now += 30 * 60_000;
+  assert.equal(await scanner.scanIfDue(), now);
+  assert.equal(await deliver({ ...options, now }), 'sent');
+  assert.equal(scans, 4);
+  assert.equal(deliveries, 1);
+});
+
+test('/latest hiện tin hôm nay theo giờ Việt Nam và giữ /news là bản tin sáng', async t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const newest = article({ title: 'An AI announcement this afternoon', url: 'https://acme.example/afternoon',
+    published: Date.parse('2026-12-17T08:00:00Z'), origin: false });
+  const lastNight = article({ title: 'A post from yesterday', url: 'https://acme.example/yesterday', published: Date.parse('2026-12-16T16:59:00Z') });
+  let now = Date.parse('2026-12-17T08:31:00Z');
+  const updatedAt = now - 60_000;
+  const sent = makeDigest(normalize([article()]), morning);
+  store.reserve('123', sent);
+  store.finish('123', sent.day, 'sent', 1);
+
+  let summaries = 0;
+  const getLatest = createLatestReader(store, { clock: () => now, summarize: async digest => { summaries++; return digest; } });
+  const telegram = new Telegram('fake-token');
+  const replies = [];
+  t.mock.method(telegram, 'call', async (method, payload) => replies.push({ method, ...payload }));
+  const command = (text, id = 123) => respond({ telegram, store, target: '123', getLatest }, { message: { text, chat: { id } } });
+
+  await command('/latest');
+  assert.match(replies.at(-1).text, /Chưa có dữ liệu quét nguồn/);
+  store.saveItems(normalize([article(), newest, lastNight]), +morning - 86_400_000, updatedAt);
+  await command('/latest@crawnewsbot');
+  const latest = replies.at(-1);
+  assert.match(latest.text, /Tin mới trong ngày · 2026-12-17/);
+  assert.match(latest.text, /Cập nhật lúc 15:30 ngày 2026-12-17/);
+  assert.match(latest.text, /1\. An AI announcement this afternoon/);
+  assert.doesNotMatch(latest.text, /A post from yesterday/);
+  assert.equal(latest.reply_markup, undefined);
+  await command('/latest');
+  assert.equal(summaries, 1);
+
+  await command('/news');
+  assert.match(replies.at(-1).text, /Bản tin sáng · 2026-12-17/);
+  assert.doesNotMatch(replies.at(-1).text, /announcement this afternoon/);
+  assert.equal(replies.at(-1).reply_markup.inline_keyboard[0][0].callback_data, 'news:2026-12-17');
+  const replyCount = replies.length;
+  await command('/latest', 456);
+  assert.equal(replies.length, replyCount);
+
+  now = Date.parse('2026-12-17T09:00:00Z');
+  store.saveItems(normalize([article({ title: 'A later AI announcement', url: 'https://acme.example/latest', published: now - 1_000 })]),
+    +morning - 86_400_000, now);
+  await command('/latest');
+  assert.match(replies.at(-1).text, /Cập nhật lúc 16:00/);
+  assert.match(replies.at(-1).text, /1\. A later AI announcement/);
+  assert.equal(summaries, 2);
+
+  now = Date.parse('2026-12-17T17:00:00Z');
+  await command('/latest');
+  assert.match(replies.at(-1).text, /Tin mới trong ngày · 2026-12-18/);
+  assert.match(replies.at(-1).text, /Chưa có mục mới phù hợp/);
 });
 
 test('Thử lại khi bị từ chối rõ ràng, tránh gửi lại khi kết quả không rõ', async () => {
@@ -187,7 +277,8 @@ test('Hướng dẫn khi gặp tin nhắn lạ và báo lỗi khi không đọc 
   await respond(context, { callback_query: { id: '1', message: { chat }, data: 'paper:2026-12-17' } });
   await respond(context, { message: { text: 'Có tin mới không?', chat: { ...chat, type: 'group' } } });
   assert.deepEqual(replies.map(reply => reply.method), ['sendMessage', 'sendMessage', 'answerCallbackQuery']);
-  assert.match(replies[0].text, /Dùng \/digest/);
+  assert.match(replies[0].text, /\/latest/);
+  assert.match(replies[0].text, /\/digest/);
   assert.match(replies[1].text, /gặp lỗi khi mở bản tin/);
   assert.equal(replies[2].text, replies[1].text);
   assert.equal(log.mock.callCount(), 2);
