@@ -21,6 +21,7 @@ notepad .env
 | `TELEGRAM_CHAT_ID` | ID dạng số của chat nhận tin. Với nhóm công khai hoặc kênh công khai, có thể dùng `@username`. |
 | `GEMINI_API_KEY` | Key API từ [Google AI Studio](https://aistudio.google.com/apikey) để bot tóm tắt bằng tiếng Việt. Có thể để trống. |
 | `GEMINI_MODEL` | Mặc định `gemini-3.5-flash-lite`. Nếu đổi, chọn model Gemini hỗ trợ đầu ra JSON có cấu trúc và có thể dùng với key của bạn. |
+| `GITHUB_TOKEN` | Token GitHub tùy chọn để đọc các bản phát hành công khai với hạn mức theo tài khoản. Dùng [fine-grained token](https://github.com/settings/personal-access-tokens/new) với quyền chỉ đọc tài nguyên công khai. |
 | `NEWS_DB_PATH` | Vị trí SQLite, mặc định `data/news.sqlite` tính từ thư mục chạy bot. |
 
 Giữ token và key trong `.env` trên máy chạy bot. Git đã bỏ qua `.env`, các file `.env.*` chứa cấu hình riêng và thư mục `data/` mặc định.
@@ -74,11 +75,12 @@ papers - Xem bảng Paper nổi bật
 
 **Thứ tự thử lần đầu** là `preview.js`, `bot.js send`, rồi `bot.js run`. Khi thấy dòng `Bot đang chạy`, mở chat đã cấu hình và thử `/news` hoặc `/papers`. `/start` và `/digest` mở bản tin đã gửi gần nhất. Các nút trên một bản tin cũ mở bảng đã lưu cho đúng ngày ghi trên bản tin đó.
 
-- **Tin mới trong ngày.** `run` quét nguồn khi khởi động và vào phút **00** và **30** mỗi giờ. Sau dòng `Quét nguồn xong`, gửi `/latest` trong chat đã cấu hình để xem tối đa 5 tin AI đăng hôm nay, mới nhất trước, cùng giờ quét thành công gần nhất. Khi quét lỗi, bot giữ dữ liệu và giờ quét thành công trước đó. Lượt quét chỉ lưu tin vào SQLite. `/news` mở bảng Tin AI của bản tin sáng đã gửi.
-- **Gửi và xem trước.** `preview.js` chỉ in ra terminal và có thể cho danh sách khác bản tin sáng vì lệnh này lấy dữ liệu mới mà không đọc lịch sử SQLite. `send` gửi thật theo giờ Việt Nam tại thời điểm chạy, rồi thoát. Lần gửi đó được tính là bản tin của ngày và lịch sáng dùng cùng lịch sử chống gửi lặp.
+- **Tin mới trong ngày.** `/latest` đọc bản đã chuẩn bị trong SQLite, với tối đa 5 tin AI đăng hôm nay, mới nhất trước, cùng giờ quét thành công gần nhất. Bot cập nhật bản lưu khi nguồn hoặc tóm tắt hoàn tất. Trong lúc Gemini đang xử lý, bản lưu dùng trích đoạn nguồn cho những mục chưa có tóm tắt. `/news` mở bảng Tin AI của bản tin sáng đã gửi.
+- **Lịch quét từng nguồn.** RSS và Hacker News bắt đầu với nhịp **15 phút**, giãn tới **30 phút** khi ít thay đổi. GitHub Releases và Daily Papers chạy mỗi **60–120 phút**. Nguồn có tin mới quay về nhịp nhanh. Các nguồn chạy độc lập. GitHub chờ đến mốc reset nếu hết hạn mức và bot lưu lịch quét trong SQLite qua các lần khởi động lại.
+- **Gửi và xem trước.** `preview.js` chỉ in ra terminal và lấy nguồn tại thời điểm chạy. `send` quét các nguồn đã đến lượt, dùng dữ liệu và tóm tắt đã lưu để gửi bản tin ngày hiện tại rồi thoát. Lần gửi đó được tính là bản tin của ngày và lịch sáng dùng cùng lịch sử chống gửi lặp.
 - **Bật và dừng.** Giữ `bot.js run` hoạt động để nhận lệnh. Khi chạy trực tiếp trong terminal, nhấn **Ctrl+C** để dừng. Sau khi sửa `.env`, khởi động lại `run` để nạp cấu hình mới. Chỉ chạy một tiến trình `run` cho mỗi token.
 - **Khi bot bị gián đoạn.** Bot chỉ có thể trả lời khi kết nối với Telegram. Telegram giữ cập nhật chưa nhận tối đa 24 giờ. Khi bot nhận lại tin nhắn đã chờ hơn một phút, bot báo phản hồi muộn và xử lý lệnh. Tin nhắn riêng ngoài danh sách lệnh nhận hướng dẫn. Nếu bot đang chạy nhưng gặp lỗi đọc bản tin, bot báo để bạn thử lại sau. [Telegram Bot API](https://core.telegram.org/bots/api#getting-updates)
-- **Lịch gửi.** Bot bắt đầu xử lý lúc **08:00**, kiểm tra lịch mỗi 5 giây và có thể gửi bù đến trước **10:00** nếu khởi động muộn hoặc gặp lỗi có thể thử lại. Máy chạy bot cần bật và có Internet. Sau 10:00, dùng `send` nếu muốn gửi bản tin ngày đó và chat chưa có lượt gửi thành công.
+- **Lịch gửi.** Bot chuẩn bị bản tin từ **07:45** và gửi lúc **08:00** giờ Việt Nam. Lúc gửi, bot lấy danh sách đã chuẩn bị và những tóm tắt đang có trong SQLite. Nếu bot khởi động muộn, nó có thể gửi bù từ dữ liệu đã lưu đến trước **10:00**. Sau 10:00, dùng `send` nếu chat chưa có lượt gửi thành công hôm đó.
 - **Thử mà giữ nguyên lịch của chat chính.** Cấu hình một chat thử và file SQLite riêng trong `.env.test` rồi chạy `node --env-file=.env.test bot.js send`. Giữ `run` dùng `.env` nếu muốn chat chính tiếp tục nhận lệnh và lịch sáng.
 
 ### Xem tiến trình và log trên Windows
@@ -140,12 +142,14 @@ try {
 | Gemini `404 NOT_FOUND` | Kiểm tra `GEMINI_MODEL` và quyền truy cập model. Thử lại bằng `preview.js` trước khi gửi thật. |
 | Gemini `429 RESOURCE_EXHAUSTED` | Kiểm tra hạn mức của dự án trên Google AI Studio. Trong lúc lỗi, bản tin dùng nội dung nguồn. |
 | Gemini `503 UNAVAILABLE` | Bot chờ rồi thử lại tối đa hai lần trong giới hạn 60 giây. Nếu Gemini vẫn chưa phục vụ được, bot dùng tiêu đề và trích đoạn gốc. |
+| Gemini `FAILED_PRECONDITION` do vị trí | Tiến trình quét tạm ngừng gọi Gemini 60 phút, dùng tóm tắt đã lưu và trích đoạn nguồn, rồi thử lại các mục còn thiếu. |
+| GitHub Releases `403` với `x-ratelimit-remaining=0` | IP máy chạy bot đã hết hạn mức gọi công khai. Thêm `GITHUB_TOKEN` vào cấu hình server rồi khởi động lại bot để dùng hạn mức theo tài khoản. |
 | Tin hoặc paper ít hơn bình thường | Xem log lỗi nguồn. Bot có thể dùng các nguồn còn tải được và dữ liệu đã lưu, đồng thời bỏ qua mục đã gửi gần đây. |
 
 ## Dữ liệu và nơi chỉnh hành vi
 
 - [sources.js](sources.js) chứa danh sách RSS của OpenAI, Google AI, Hugging Face Blog, cùng Hacker News, GitHub Releases và Hugging Face Daily Papers.
 - [digest.js](digest.js) lọc và xếp hạng mục, rồi chọn tối đa 5 tin và 3 paper. Tin dùng cửa sổ 48 giờ, paper dùng 5 ngày. Bot gộp URL có mã theo dõi, paper theo mã arXiv và tin cùng sự kiện khi tiêu đề đủ giống. Hai bài viết rất khác tiêu đề vẫn có thể lọt qua bộ lọc.
-- [bot.js](bot.js) chứa khung giờ gửi và lịch kiểm tra. Khung giờ hiện được đặt trong mã.
-- [summarize.js](summarize.js) gọi Gemini API để tóm tắt tiếng Việt. Paper được tóm tắt dựa trên abstract. Khi thiếu key hoặc API lỗi, bot dùng nội dung nguồn.
-- SQLite lưu các mục đã gom, bản tin theo ngày và lịch sử gửi. Giữ `data/` hoặc vị trí `NEWS_DB_PATH` trên ổ đĩa lâu dài để hai bảng và cơ chế chống gửi lặp vẫn hoạt động sau khi khởi động lại.
+- [bot.js](bot.js) chứa khung giờ gửi. [pipeline.js](pipeline.js) điều phối lịch quét, bản tin đã chuẩn bị và cache tóm tắt theo bài, nội dung, model và phiên bản prompt.
+- [summarize.js](summarize.js) gọi Gemini API để tóm tắt tiếng Việt. Paper được tóm tắt dựa trên abstract. Tăng `summaryPromptVersion` khi thay đổi prompt hoặc định dạng tóm tắt.
+- SQLite lưu các mục đã gom, lịch quét, tóm tắt, bản tin theo ngày và lịch sử gửi. Giữ `data/` hoặc vị trí `NEWS_DB_PATH` trên ổ đĩa lâu dài để dùng lại dữ liệu và giữ cơ chế chống gửi lặp sau khi khởi động lại.

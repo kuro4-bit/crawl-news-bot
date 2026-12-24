@@ -1,73 +1,16 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { makeDigest, normalize, vietnamDay, vietnamTime } from './digest.js';
-import { collect } from './sources.js';
+import { vietnamDay, vietnamTime } from './digest.js';
+import { createPipeline } from './pipeline.js';
 import { Store } from './store.js';
-import { addSummaries } from './summarize.js';
 import { Telegram, poll } from './telegram.js';
 
-const weekMs = 7 * 86_400_000;
-const scanIntervalMs = 30 * 60_000;
-const scanSlot = now => Math.floor(+now / scanIntervalMs);
-
-async function refreshSources(store, load, now, clock = Date.now) {
-  const items = normalize(await load());
-  const updatedAt = clock();
-  store.saveItems(items, +now - weekMs, updatedAt);
-  return updatedAt;
-}
-
-export function createSourceScanner(store, { load = collect, clock = Date.now } = {}) {
-  let pending;
-  let lastSlot;
-  function scan(now = clock()) {
-    if (pending) return pending;
-    lastSlot = scanSlot(now);
-    pending = refreshSources(store, load, now, clock).finally(() => { pending = undefined; });
-    return pending;
-  }
-  return {
-    scan,
-    scanIfDue(now = clock()) {
-      if (!pending && lastSlot !== scanSlot(now)) return scan(now);
-    },
-  };
-}
-
-export function createLatestReader(store, { summarize = addSummaries, clock = Date.now } = {}) {
-  let cached;
-  return async () => {
-    const now = clock();
-    const day = vietnamDay(now);
-    const snapshot = store.latestItems();
-    if (!snapshot) return;
-    const { updatedAt, items } = snapshot;
-    if (cached?.updatedAt === updatedAt && cached.day === day) return cached.result;
-    const digest = makeDigest(items, now, [], { latestAt: updatedAt });
-    const result = summarize(digest).then(summary => ({ ...summary, updatedAt }));
-    cached = { day, updatedAt, result };
-    return result;
-  };
-}
-
-export async function deliver({ store, telegram, target, now = new Date(), load = collect, summarize = addSummaries,
-  refresh = () => refreshSources(store, load, now) }) {
+export async function deliver({ store, telegram, target, now = new Date(),
+  prepare = () => createPipeline({ store, target }).prepareManual(now) }) {
   const day = vietnamDay(now);
   const existing = store.delivery(target, day);
   if (existing && existing.status !== 'retry') return existing.status;
-  let digest = existing?.digest;
-  if (!digest) {
-    const cutoff = +now - weekMs;
-    const cached = store.itemsSince(cutoff);
-    try {
-      await refresh();
-    } catch (error) {
-      if (!cached.length) throw error;
-      console.error(`Dùng dữ liệu đã lưu: ${error.message}`);
-    }
-    const previous = store.recentlySentItems(target, vietnamDay(new Date(cutoff)));
-    digest = await summarize(makeDigest(store.itemsSince(cutoff), now, previous));
-  }
+  let digest = existing?.digest ?? await prepare();
   if (!store.reserve(target, digest)) return 'skipped';
   digest = store.delivery(target, day).digest;
   try {
@@ -103,25 +46,23 @@ async function main() {
       console.log(`Bản tin hôm nay: ${await deliver(context)}`);
       return;
     }
-    const scanner = createSourceScanner(store);
-    const getLatest = createLatestReader(store);
-    console.log('Bot đang chạy. Quét nguồn mỗi 30 phút. Bản tin sáng được gửi lúc 08:00 (Asia/Ho_Chi_Minh).');
+    const pipeline = createPipeline({ store, target });
+    console.log('Bot đang chạy. Các nguồn quét theo lịch riêng. Bản tin sáng chuẩn bị từ 07:45 và gửi lúc 08:00 (Asia/Ho_Chi_Minh).');
     let active = false;
     let doneDay;
     let retryAt = 0;
-    let scheduledScan;
     const tick = async () => {
       const now = new Date();
-      const scan = scanner.scanIfDue(now);
-      if (scan) {
-        scheduledScan = scan.then(updatedAt => console.log(`Quét nguồn xong lúc ${vietnamTime(updatedAt)} giờ Việt Nam.`))
-          .catch(error => console.error(`Không cập nhật được nguồn tin: ${error.message}`));
+      try {
+        pipeline.tick(+now);
+      } catch (error) {
+        console.error(`Không cập nhật được lịch quét: ${error.message}`);
       }
       const day = vietnamDay(now);
       if (active || doneDay === day || +now < retryAt || !withinMorningWindow(now)) return;
       active = true;
       try {
-        console.log(`Bản tin ${day}: ${await deliver({ ...context, now, refresh: () => scanner.scan(now) })}`);
+        console.log(`Bản tin ${day}: ${await deliver({ ...context, now, prepare: () => pipeline.morningForSend(now) })}`);
         doneDay = day;
       } catch (error) {
         console.error(`Bản tin ${day}: ${error.message}`);
@@ -133,10 +74,10 @@ async function main() {
     const timer = setInterval(tick, 5_000);
     void tick();
     try {
-      await poll({ ...context, getLatest });
+      await poll({ ...context, getLatest: pipeline.latest });
     } finally {
       clearInterval(timer);
-      await scheduledScan;
+      await pipeline.drain();
       while (active) await new Promise(resolve => setTimeout(resolve, 100));
     }
   } finally {
