@@ -99,7 +99,7 @@ export function makeDigest(items, now = new Date(), delivered = [], { latestAt }
     if (item.url !== match.url && match.related.length < 3 && !match.related.includes(item.url)) match.related.push(item.url);
   }
   const fresh = groups.filter(item => !delivered.some(old => item.kind === old.kind &&
-    ((item.paperId && item.paperId === old.paperId) || [item.url, ...item.related].some(url => [old.url, ...old.related].includes(url)) ||
+    ((item.paperId && item.paperId === old.paperId) || [item.url, ...item.related].some(url => [old.url, ...(old.related ?? [])].includes(url)) ||
      (item.kind === 'news' && similarNews(item, old)))));
   fresh.sort((a, b) => (latest ? 0 : score(b, now) - score(a, now)) || b.published - a.published || a.url.localeCompare(b.url));
   return {
@@ -131,7 +131,7 @@ export function render(digest, kind, html = false) {
       const evidenceLimit = item.kind === 'paper' ? 135 : kind ? 320 : 240;
       const links = [link(item.source, item.url)];
       if (kind && item.code) links.push(link('Code', item.code));
-      if (kind) item.related.forEach((url, index) => links.push(link(`Đọc thêm ${index + 1}`, url)));
+      if (kind) (item.related ?? []).forEach((url, index) => links.push(link(`Đọc thêm ${index + 1}`, url)));
       const reason = item.reason || (item.kind === 'paper' ? 'Được cộng đồng Hugging Face bình chọn.' : '');
       return [bold(`${index + 1}. ${clip(title, 125)}`),
         evidence && `${label}: ${text(clip(evidence, evidenceLimit))}`,

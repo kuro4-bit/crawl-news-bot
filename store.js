@@ -20,6 +20,17 @@ export class Store {
       CREATE TABLE IF NOT EXISTS source_scan (
         id INTEGER PRIMARY KEY CHECK (id = 1), updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS source_schedule (
+        name TEXT PRIMARY KEY, next_at INTEGER NOT NULL, interval_ms INTEGER NOT NULL, cursor TEXT
+      );
+      CREATE TABLE IF NOT EXISTS cooldowns (name TEXT PRIMARY KEY, until_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS boards (
+        kind TEXT NOT NULL, day TEXT NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY (kind, day, chat)
+      );
+      CREATE TABLE IF NOT EXISTS summaries (
+        key TEXT PRIMARY KEY, locked_until INTEGER NOT NULL, payload TEXT
+      );
     `);
   }
 
@@ -29,35 +40,99 @@ export class Store {
     const previousItem = this.db.prepare('SELECT payload FROM items WHERE source = ? AND url = ?');
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      let changed = false;
       for (const item of items) {
         if (!(item.published >= cutoff)) continue;
+        const row = previousItem.get(item.source, item.url);
+        const previous = row && JSON.parse(row.payload);
         let payload = item;
         if (item.kind === 'news' && !hasNewsContext(item.title, item.description)) {
-          const previous = previousItem.get(item.source, item.url);
-          const description = previous && JSON.parse(previous.payload).description;
+          const description = previous?.description;
           if (hasNewsContext(item.title, description)) payload = { ...item, description };
         }
+        changed ||= !previous || ['title', 'description', 'published', 'kind', 'code'].some(field => previous[field] !== payload[field]);
         write.run(item.source, item.url, item.published, JSON.stringify(payload));
       }
       this.db.prepare('DELETE FROM items WHERE published < ?').run(cutoff);
       this.db.prepare(`INSERT INTO source_scan VALUES (1, ?)
         ON CONFLICT(id) DO UPDATE SET updated_at = MAX(source_scan.updated_at, excluded.updated_at)`).run(updatedAt);
       this.db.exec('COMMIT');
+      return changed;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
   }
 
-  itemsSince(cutoff) {
-    return this.db.prepare('SELECT payload FROM items WHERE published >= ?').all(cutoff)
+  sourceItems(source, cutoff) {
+    return this.db.prepare('SELECT payload FROM items WHERE source = ? AND published >= ?').all(source, cutoff)
       .map(row => JSON.parse(row.payload));
   }
 
-  latestItems() {
-    const rows = this.db.prepare(`SELECT updated_at, payload FROM source_scan LEFT JOIN items ON TRUE WHERE id = 1`).all();
-    if (!rows.length) return;
-    return { updatedAt: rows[0].updated_at, items: rows.filter(row => row.payload).map(row => JSON.parse(row.payload)) };
+  sourceSchedule(name) {
+    const row = this.db.prepare('SELECT next_at, interval_ms, cursor FROM source_schedule WHERE name = ?').get(name);
+    return row && { nextAt: row.next_at, interval: row.interval_ms, cursor: JSON.parse(row.cursor) };
+  }
+
+  claimSource(name, now, interval) {
+    return this.db.prepare(`INSERT INTO source_schedule VALUES (?, ?, ?, 'null')
+      ON CONFLICT(name) DO UPDATE SET next_at = excluded.next_at WHERE source_schedule.next_at <= ?`)
+      .run(name, now + 120_000, interval, now).changes === 1;
+  }
+
+  saveSourceSchedule(name, { nextAt, interval, cursor = null }) {
+    this.db.prepare(`INSERT INTO source_schedule VALUES (?, ?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET next_at = excluded.next_at, interval_ms = excluded.interval_ms, cursor = excluded.cursor`)
+      .run(name, nextAt, interval, JSON.stringify(cursor));
+  }
+
+  cooldown(name) {
+    return this.db.prepare('SELECT until_at FROM cooldowns WHERE name = ?').get(name)?.until_at ?? 0;
+  }
+
+  setCooldown(name, until) {
+    this.db.prepare(`INSERT INTO cooldowns VALUES (?, ?)
+      ON CONFLICT(name) DO UPDATE SET until_at = MAX(cooldowns.until_at, excluded.until_at)`).run(name, until);
+  }
+
+  lastSourceScan() {
+    return this.db.prepare('SELECT updated_at FROM source_scan WHERE id = 1').get()?.updated_at;
+  }
+
+  board(kind, day, chat = '') {
+    const row = this.db.prepare('SELECT payload FROM boards WHERE kind = ? AND day = ? AND chat = ?').get(kind, day, chat);
+    return row && JSON.parse(row.payload);
+  }
+
+  saveBoard(kind, digest, chat = '') {
+    this.db.prepare(`INSERT INTO boards VALUES (?, ?, ?, ?)
+      ON CONFLICT(kind, day, chat) DO UPDATE SET payload = excluded.payload`)
+      .run(kind, digest.day, chat, JSON.stringify(digest));
+  }
+
+  summary(key) {
+    const row = this.db.prepare('SELECT payload FROM summaries WHERE key = ?').get(key);
+    return row?.payload ? JSON.parse(row.payload) : undefined;
+  }
+
+  claimSummary(key, now, until) {
+    return this.db.prepare(`INSERT INTO summaries VALUES (?, ?, NULL)
+      ON CONFLICT(key) DO UPDATE SET locked_until = excluded.locked_until
+      WHERE summaries.payload IS NULL AND summaries.locked_until <= ?`).run(key, until, now).changes === 1;
+  }
+
+  finishSummary(key, until, payload) {
+    if (payload) {
+      this.db.prepare('UPDATE summaries SET payload = ?, locked_until = 0 WHERE key = ? AND locked_until = ?')
+        .run(JSON.stringify(payload), key, until);
+    } else {
+      this.db.prepare('DELETE FROM summaries WHERE key = ? AND locked_until = ? AND payload IS NULL').run(key, until);
+    }
+  }
+
+  itemsSince(cutoff) {
+    return this.db.prepare('SELECT payload FROM items WHERE published >= ?').all(cutoff)
+      .map(row => JSON.parse(row.payload));
   }
 
   delivery(chat, day) {

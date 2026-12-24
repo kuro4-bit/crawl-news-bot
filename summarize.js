@@ -3,6 +3,8 @@ import { plainText } from './sources.js';
 
 const fields = ['title', 'summary', 'reason'];
 const defaultModel = 'gemini-3.5-flash-lite';
+export const summaryPromptVersion = 1;
+export const geminiModel = (env = process.env) => (env.GEMINI_MODEL?.trim() || defaultModel).replace(/^models\//, '');
 const requestBudgetMs = 60_000;
 const retryDelaysMs = [1_000, 2_000];
 const instructions = [
@@ -45,6 +47,8 @@ async function generateContent(url, options) {
     if (response.ok) return result;
     const detail = typeof result?.error?.message === 'string' ? ` · ${result.error.message}` : '';
     const error = new Error(`Gemini API HTTP ${response.status}${apiCode(result?.error?.status)}${detail}`);
+    error.locationRestricted = response.status === 400 && result?.error?.status === 'FAILED_PRECONDITION' &&
+      /user location is not supported/i.test(detail);
     const backoff = retryDelaysMs[attempt];
     if (response.status !== 503 || backoff === undefined) throw error;
     const delay = Math.max(backoff + Math.floor(Math.random() * 250), retryAfterMs(response.headers.get('Retry-After')));
@@ -53,12 +57,12 @@ async function generateContent(url, options) {
   }
 }
 
-export async function addSummaries(digest, env = process.env) {
+export async function addSummaries(digest, env = process.env, onFailure) {
   const key = env.GEMINI_API_KEY?.trim();
   if (!key) return digest;
   const items = [...digest.news, ...digest.paper];
   if (!items.length) return digest;
-  const model = (env.GEMINI_MODEL?.trim() || defaultModel).replace(/^models\//, '');
+  const model = geminiModel(env);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   try {
     const result = await generateContent(url, {
@@ -101,6 +105,7 @@ export async function addSummaries(digest, env = process.env) {
   } catch (error) {
     const message = String(error.message).replaceAll(key, '[redacted]').replace(/\p{Cc}+/gu, ' ').trim().slice(0, 480);
     console.error(`Không tạo được tóm tắt tiếng Việt (${message}). Bản tin sẽ dùng nội dung nguồn.`);
+    onFailure?.(error);
   }
   return digest;
 }
