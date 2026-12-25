@@ -452,6 +452,33 @@ test('Gemini lỗi vùng được tạm nghỉ và tiếp tục tóm tắt sau t
   assert.equal(cache.apply(digest).news[0].summary, 'Model chạy trên thiết bị cũ.');
 });
 
+test('Tóm tắt qua Gateway khi đường gọi trực tiếp còn trong thời gian chờ', async t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  store.setCooldown('gemini:gemini-3.5-flash-lite', +morning + 60 * minute);
+  const gateway = 'https://gateway.ai.cloudflare.com/v1/abc123/crawl-news-gemini/google-ai-studio';
+  const items = [{ title: 'Tin AI', summary: 'Model hỗ trợ thiết bị cấu hình thấp.', reason: '' }];
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ items }) }] } }],
+  }));
+  const cache = createSummaryCache(store, {
+    env: { CF_AIG_BASE_URL: `${gateway}/`, CF_AIG_TOKEN: 'fake-gateway-token' }, clock: () => +morning,
+  });
+  const digest = { news: [article()], paper: [] };
+
+  assert.equal(await cache.fill([digest]), true);
+  assert.equal(cache.apply(digest).news[0].summary, items[0].summary);
+  assert.equal(fetch.mock.callCount(), 1);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, `${gateway}/v1beta/models/gemini-3.5-flash-lite:generateContent`);
+  assert.deepEqual(options.headers, {
+    'Content-Type': 'application/json',
+    'cf-aig-authorization': 'Bearer fake-gateway-token',
+    'cf-aig-no-wholesale': 'true',
+  });
+  assert.equal(JSON.parse(options.body).generationConfig.responseFormat.text.mimeType, 'APPLICATION_JSON');
+});
+
 test('Chuẩn bị lúc 07:45 và gửi lúc 08:00 dù nguồn và Gemini còn chạy', async t => {
   const store = new Store(':memory:');
   t.after(() => store.close());
@@ -619,6 +646,29 @@ test('Log giữ thông báo FAILED_PRECONDITION của Gemini và che key', async
   assert.equal(failure.locationRestricted, true);
   assert.match(log.mock.calls[0].arguments[0], /400 FAILED_PRECONDITION · User location is not supported\. Key: \[redacted\]/);
   assert.doesNotMatch(log.mock.calls[0].arguments[0], /fake-key|\n/);
+});
+
+test('Kiểm tra địa chỉ Gateway và che token trong lỗi của Cloudflare', async t => {
+  const digest = { news: [article()], paper: [] };
+  const env = {
+    CF_AIG_BASE_URL: 'https://example.com/v1/abc123/my-gateway/google-ai-studio',
+    CF_AIG_TOKEN: 'fake-gateway-token', GEMINI_API_KEY: 'fake-key',
+  };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    errors: [{ code: 2044, message: 'Provider credentials required. fake-gateway-token fake-key' }],
+  }, { status: 400 }));
+  const log = t.mock.method(console, 'error', () => {});
+  assert.equal(await addSummaries(digest, env), digest);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.match(log.mock.calls[0].arguments[0], /CF_AIG_BASE_URL/);
+
+  env.CF_AIG_BASE_URL = 'https://gateway.ai.cloudflare.com/v1/abc123/my-gateway/google-ai-studio';
+  assert.equal(await addSummaries(digest, env), digest);
+  assert.equal(fetch.mock.callCount(), 1);
+  const detail = log.mock.calls[1].arguments[0];
+  assert.match(detail, /Cloudflare AI Gateway HTTP 400 2044/);
+  assert.doesNotMatch(detail, /fake-gateway-token|fake-key/);
+  assert.deepEqual(digest.news, [article()]);
 });
 
 test('Dùng nội dung nguồn khi Gemini trả phản hồi bị chặn hoặc chưa hoàn tất', async t => {

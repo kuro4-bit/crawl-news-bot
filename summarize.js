@@ -5,6 +5,7 @@ const fields = ['title', 'summary', 'reason'];
 const defaultModel = 'gemini-3.5-flash-lite';
 export const summaryPromptVersion = 1;
 export const geminiModel = (env = process.env) => (env.GEMINI_MODEL?.trim() || defaultModel).replace(/^models\//, '');
+const gatewayUrl = /^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/[a-z0-9]+\/[a-z0-9_-]+\/google-ai-studio$/i;
 const requestBudgetMs = 60_000;
 const retryDelaysMs = [1_000, 2_000];
 const instructions = [
@@ -27,6 +28,11 @@ const schema = {
   },
 };
 
+export function geminiRoute(env = process.env) {
+  if (env.CF_AIG_BASE_URL?.trim() || env.CF_AIG_TOKEN?.trim()) return 'gateway';
+  if (env.GEMINI_API_KEY?.trim()) return 'direct';
+}
+
 function apiCode(value) {
   return typeof value === 'string' && /^[A-Z_]{1,64}$/.test(value) ? ` ${value}` : '';
 }
@@ -45,8 +51,12 @@ async function generateContent(url, options) {
     const response = await fetch(url, { ...options, signal });
     const result = await response.json().catch(() => null);
     if (response.ok) return result;
-    const detail = typeof result?.error?.message === 'string' ? ` · ${result.error.message}` : '';
-    const error = new Error(`Gemini API HTTP ${response.status}${apiCode(result?.error?.status)}${detail}`);
+    const gatewayError = result?.errors?.[0];
+    const provider = gatewayError ? 'Cloudflare AI Gateway' : 'Gemini API';
+    const code = Number.isInteger(gatewayError?.code) ? ` ${gatewayError.code}` : apiCode(result?.error?.status);
+    const message = result?.error?.message ?? gatewayError?.message;
+    const detail = typeof message === 'string' ? ` · ${message}` : '';
+    const error = new Error(`${provider} HTTP ${response.status}${code}${detail}`);
     error.locationRestricted = response.status === 400 && result?.error?.status === 'FAILED_PRECONDITION' &&
       /user location is not supported/i.test(detail);
     const backoff = retryDelaysMs[attempt];
@@ -58,16 +68,30 @@ async function generateContent(url, options) {
 }
 
 export async function addSummaries(digest, env = process.env, onFailure) {
-  const key = env.GEMINI_API_KEY?.trim();
-  if (!key) return digest;
+  const route = geminiRoute(env);
+  if (!route) return digest;
   const items = [...digest.news, ...digest.paper];
   if (!items.length) return digest;
   const model = geminiModel(env);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const key = env.GEMINI_API_KEY?.trim();
+  const gatewayToken = env.CF_AIG_TOKEN?.trim();
   try {
+    let baseUrl = 'https://generativelanguage.googleapis.com';
+    const headers = { 'Content-Type': 'application/json' };
+    if (route === 'gateway') {
+      baseUrl = env.CF_AIG_BASE_URL?.trim().replace(/\/+$/, '');
+      if (!gatewayToken || !gatewayUrl.test(baseUrl)) {
+        throw new Error('Kiểm tra CF_AIG_TOKEN và CF_AIG_BASE_URL của Cloudflare AI Gateway');
+      }
+      headers['cf-aig-authorization'] = `Bearer ${gatewayToken}`;
+      headers['cf-aig-no-wholesale'] = 'true';
+    } else {
+      headers['x-goog-api-key'] = key;
+    }
+    const url = `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const result = await generateContent(url, {
       method: 'POST',
-      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      headers,
       redirect: 'error',
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: instructions }] },
@@ -103,8 +127,10 @@ export async function addSummaries(digest, env = process.env, onFailure) {
       item.reason = plainText(reason);
     });
   } catch (error) {
-    const message = String(error.message).replaceAll(key, '[redacted]').replace(/\p{Cc}+/gu, ' ').trim().slice(0, 480);
-    console.error(`Không tạo được tóm tắt tiếng Việt (${message}). Bản tin sẽ dùng nội dung nguồn.`);
+    let message = String(error.message);
+    for (const secret of [key, gatewayToken].filter(Boolean)) message = message.replaceAll(secret, '[redacted]');
+    const detail = message.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 480);
+    console.error(`Không tạo được tóm tắt tiếng Việt (${detail}). Bản tin sẽ dùng nội dung nguồn.`);
     onFailure?.(error);
   }
   return digest;

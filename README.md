@@ -21,12 +21,16 @@ notepad .env
 | `TELEGRAM_CHAT_ID` | ID dạng số của chat nhận tin. Với nhóm công khai hoặc kênh công khai, có thể dùng `@username`. |
 | `GEMINI_API_KEY` | Key API từ [Google AI Studio](https://aistudio.google.com/apikey) để bot tóm tắt bằng tiếng Việt. Có thể để trống. |
 | `GEMINI_MODEL` | Mặc định `gemini-3.5-flash-lite`. Nếu đổi, chọn model Gemini hỗ trợ đầu ra JSON có cấu trúc và có thể dùng với key của bạn. |
+| `CF_AIG_BASE_URL` | URL tùy chọn để gọi Gemini qua Cloudflare AI Gateway, dạng `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/google-ai-studio`. |
+| `CF_AIG_TOKEN` | Token có quyền chạy Gateway. Lưu Gemini key trong **Provider Keys** với provider **Google AI Studio** và alias `default`. |
 | `GITHUB_TOKEN` | Token GitHub tùy chọn để đọc các bản phát hành công khai với hạn mức theo tài khoản. Dùng [fine-grained token](https://github.com/settings/personal-access-tokens/new) với quyền chỉ đọc tài nguyên công khai. |
 | `NEWS_DB_PATH` | Vị trí SQLite, mặc định `data/news.sqlite` tính từ thư mục chạy bot. |
 
 Giữ token và key trong `.env` trên máy chạy bot. Git đã bỏ qua `.env`, các file `.env.*` chứa cấu hình riêng và thư mục `data/` mặc định.
 
 Nếu đã có `.env` từ phiên bản dùng OpenAI, thêm `GEMINI_API_KEY`, chạy `node --env-file=.env preview.js` để kiểm tra rồi khởi động lại `bot.js run`.
+
+Khi dùng Cloudflare AI Gateway, điền cả `CF_AIG_BASE_URL` và `CF_AIG_TOKEN`. Gateway lấy Gemini key đã lưu. Để gọi Gemini trực tiếp, để trống cả hai biến Cloudflare và điền `GEMINI_API_KEY`. [Hướng dẫn Google AI Studio trên Cloudflare](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/)
 
 ### Lấy chat ID cho chat riêng
 
@@ -142,6 +146,7 @@ try {
 | Gemini `404 NOT_FOUND` | Kiểm tra `GEMINI_MODEL` và quyền truy cập model. Thử lại bằng `preview.js` trước khi gửi thật. |
 | Gemini `429 RESOURCE_EXHAUSTED` | Kiểm tra hạn mức của dự án trên Google AI Studio. Trong lúc lỗi, bản tin dùng nội dung nguồn. |
 | Gemini `503 UNAVAILABLE` | Bot chờ rồi thử lại tối đa hai lần trong giới hạn 60 giây. Nếu Gemini vẫn chưa phục vụ được, bot dùng tiêu đề và trích đoạn gốc. |
+| Cloudflare AI Gateway `401`, `403` hoặc `2044` | Kiểm tra token có quyền gọi Gateway, URL trỏ đến đúng Gateway và key Google AI Studio đã lưu với alias `default`. |
 | Gemini `FAILED_PRECONDITION` do vị trí | Tiến trình quét tạm ngừng gọi Gemini 60 phút, dùng tóm tắt đã lưu và trích đoạn nguồn, rồi thử lại các mục còn thiếu. |
 | GitHub Releases `403` với `x-ratelimit-remaining=0` | IP máy chạy bot đã hết hạn mức gọi công khai. Thêm `GITHUB_TOKEN` vào cấu hình server rồi khởi động lại bot để dùng hạn mức theo tài khoản. |
 | Tin hoặc paper ít hơn bình thường | Xem log lỗi nguồn. Bot có thể dùng các nguồn còn tải được và dữ liệu đã lưu, đồng thời bỏ qua mục đã gửi gần đây. |
