@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { makeDigest, normalize, vietnamDay, vietnamTime } from './digest.js';
 import { sourceDefinitions } from './sources.js';
-import { addSummaries, geminiModel, summaryPromptVersion } from './summarize.js';
+import { addSummaries, geminiModel, geminiRoute, summaryPromptVersion } from './summarize.js';
 
 const minute = 60_000;
 export const retentionMs = 7 * 24 * 60 * minute;
@@ -15,7 +15,8 @@ function withinPreparationWindow(now) {
 
 export function createSummaryCache(store, { env = process.env, clock = Date.now, summarize = addSummaries } = {}) {
   const model = geminiModel(env);
-  const cooldown = `gemini:${model}`;
+  const route = geminiRoute(env);
+  const cooldown = route === 'gateway' ? `gemini:gateway:${model}` : `gemini:${model}`;
   const keyFor = item => createHash('sha256').update(JSON.stringify([
     item.paperId ?? item.url, model, summaryPromptVersion, item.kind, item.title, item.description,
   ])).digest('hex');
@@ -30,7 +31,7 @@ export function createSummaryCache(store, { env = process.env, clock = Date.now,
 
   async function fill(digests) {
     const now = +clock();
-    if (!env.GEMINI_API_KEY?.trim() || store.cooldown(cooldown) > now) return false;
+    if (!route || store.cooldown(cooldown) > now) return false;
     const until = now + 2 * minute;
     const claimed = new Map();
     let added = false;
