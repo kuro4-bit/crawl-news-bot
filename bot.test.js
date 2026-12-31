@@ -627,6 +627,7 @@ test('Gọi Gemini với model đã chọn và ghi lỗi API mà không lộ key
   assert.equal(calls[0].url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
   assert.match(calls[1].url, /\/gemini-3\.6-flash:generateContent$/);
   assert.equal(calls[1].headers['x-goog-api-key'], 'fake-key');
+  assert.match(calls[1].body.systemInstruction.parts[0].text, /^Write the digest in Vietnamese\./);
   assert.equal(calls[1].body.generationConfig.responseFormat.text.mimeType, 'APPLICATION_JSON');
   assert.deepEqual(JSON.parse(calls[1].body.contents[0].parts[0].text), [
     { kind: 'news', title: article().title, description: article().description },
